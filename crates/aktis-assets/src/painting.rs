@@ -1,5 +1,6 @@
 //! Painting variants: `data/<ns>/painting_variant/<id>.json` in the client jar (a data-pack
-//! registry since 1.21). Datapacks in the save folder aren't read.
+//! registry since 1.21). The save's own datapacks and inline variants are read by
+//! `aktis-world` with [`PaintingVariant::parse`] and [`PaintingVariant::from_parts`] (M17).
 
 use serde_json::Value;
 
@@ -45,24 +46,30 @@ impl PaintingVariant {
             name: name.to_owned(),
             reason,
         };
-        let size = |k: &str| {
-            v.get(k)
-                .and_then(Value::as_u64)
-                .filter(|n| (1..=16).contains(n))
-                .map(|n| n as u32)
-                .ok_or_else(|| invalid(format!("`{k}` must be 1–16")))
-        };
+        let size = |k: &str| v.get(k).and_then(Value::as_i64).unwrap_or(0);
         let asset = v
             .get("asset_id")
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("no `asset_id`".into()))?;
-        let asset = ResourceLocation::parse(asset).map_err(|e| invalid(e.to_string()))?;
+        Self::from_parts(asset, size("width"), size("height")).map_err(invalid)
+    }
+
+    /// A variant from its parts, as an inline variant in a save gives them: `asset_id`
+    /// (texture under `textures/painting/`) and the size in blocks (1–16 each).
+    pub fn from_parts(asset_id: &str, width: i64, height: i64) -> Result<Self, String> {
+        let size = |n: i64, k: &str| {
+            u32::try_from(n)
+                .ok()
+                .filter(|n| (1..=16).contains(n))
+                .ok_or_else(|| format!("`{k}` must be 1–16"))
+        };
+        let asset = ResourceLocation::parse(asset_id).map_err(|e| e.to_string())?;
         let texture =
             ResourceLocation::parse(&format!("{}:painting/{}", asset.namespace(), asset.path()))
-                .map_err(|e| invalid(e.to_string()))?;
+                .map_err(|e| e.to_string())?;
         Ok(Self {
-            width: size("width")?,
-            height: size("height")?,
+            width: size(width, "width")?,
+            height: size(height, "height")?,
             texture,
         })
     }
@@ -100,6 +107,12 @@ mod tests {
                 "{bad}"
             );
         }
+        let inline = PaintingVariant::from_parts("pack:wide", 3, 1).unwrap();
+        assert_eq!(
+            (inline.width, inline.texture.to_string()),
+            (3, "pack:painting/wide".to_owned())
+        );
+        assert!(PaintingVariant::from_parts("pack:wide", 3, 0).is_err());
         assert_eq!(
             PaintingVariant::back_texture().to_string(),
             "minecraft:painting/back"

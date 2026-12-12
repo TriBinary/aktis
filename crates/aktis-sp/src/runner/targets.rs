@@ -163,6 +163,8 @@ pub struct ColorBuffer {
     pub textures: [wgpu::Texture; 2],
     /// Views of `textures`.
     pub views: [wgpu::TextureView; 2],
+    /// Created with `STORAGE_BINDING` (bound as `colorimgN`, M19 task 2).
+    pub storage: bool,
 }
 
 /// Every render target of one image size.
@@ -202,11 +204,13 @@ pub const DEPTH_COPY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float
 pub const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 impl Targets {
-    /// Creates the targets for `used` buffers at `size`.
+    /// Creates the targets for `used` buffers at `size`; `storage[i]`: buffer i is bound
+    /// as an image (`colorimgN`).
     pub fn new(
         gpu: &GpuContext,
         size: (u32, u32),
         used: &[bool; BUFFERS],
+        storage: &[bool; BUFFERS],
         settings: &[BufferSettings; BUFFERS],
         dh: bool,
     ) -> Self {
@@ -237,13 +241,19 @@ impl Targets {
         let buffers = std::array::from_fn(|i| {
             used[i].then(|| {
                 let (format, filterable) = pack_format(&settings[i].format, features);
-                let (a, av) = texture(&format!("colortex{i} main"), format, rt);
-                let (b, bv) = texture(&format!("colortex{i} alt"), format, rt);
+                let usage = if storage[i] {
+                    rt | wgpu::TextureUsages::STORAGE_BINDING
+                } else {
+                    rt
+                };
+                let (a, av) = texture(&format!("colortex{i} main"), format, usage);
+                let (b, bv) = texture(&format!("colortex{i} alt"), format, usage);
                 ColorBuffer {
                     format,
                     filterable,
                     textures: [a, b],
                     views: [av, bv],
+                    storage: storage[i],
                 }
             })
         });

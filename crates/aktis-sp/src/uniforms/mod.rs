@@ -16,7 +16,9 @@ mod frame;
 
 pub use block::{BlockData, write_block};
 pub use custom::{CustomError, CustomUniforms};
-pub use frame::{BIOMES, DH_NEAR, DrawKind, FRAME_TIME_WRAP, FrameInputs, dh_far_plane, frame};
+pub use frame::{
+    BIOMES, CameraBiome, DH_NEAR, DrawKind, FRAME_TIME_WRAP, FrameInputs, dh_far_plane, frame,
+};
 
 use std::collections::BTreeMap;
 

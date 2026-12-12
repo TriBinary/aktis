@@ -1,12 +1,13 @@
 //! Opt-in test: mesh the area around spawn of a real save with a real client jar.
 //! Needs `AKTIS_TEST_CLIENT_JAR` and `AKTIS_TEST_WORLD`; skips otherwise.
 //! `AKTIS_TEST_RADIUS` sets the chunk radius (default 4). Drawable entities (paintings,
-//! item frames, displays) in the selection are meshed too.
+//! item frames, displays) and block entities (sign text, banners) in the selection are meshed
+//! too.
 
 use std::time::Instant;
 
 use aktis_assets::{AssetSource, AssetStack};
-use aktis_render::mesh::{MeshAssets, mesh_entities, mesh_world};
+use aktis_render::mesh::{MeshAssets, mesh_block_entities, mesh_entities, mesh_world};
 use aktis_world::{Dimension, Selection, World};
 
 #[test]
@@ -27,16 +28,20 @@ fn meshes_real_world() {
     let world = World::open(&save).unwrap();
     let sel = Selection::around(world.info().spawn.unwrap_or_default(), radius, -64, 319);
     let (grid, stats) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
-    let (entities, entity_stats) = world.load_entities(Dimension::Overworld, &sel).unwrap();
+    let (mut entities, entity_stats) = world.load_entities(Dimension::Overworld, &sel).unwrap();
+    let players = world.load_players(Dimension::Overworld, &sel);
+    eprintln!("players in the selection: {}", players.len());
+    entities.extend(players);
     let t_load = t.elapsed();
 
     let t = Instant::now();
     let mut stack = AssetStack::new();
     stack.push(AssetSource::ClientJar(jar.into())).unwrap();
-    let assets = MeshAssets::build_with_entities(
+    let assets = MeshAssets::build_for_grid(
         &stack,
-        grid.states(),
+        &grid,
         &entities,
+        &aktis_assets::Skins::new(),
         aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
     );
     let t_assets = t.elapsed();
@@ -44,8 +49,13 @@ fn meshes_real_world() {
     let t = Instant::now();
     let mut mesh = mesh_world(&grid, &assets);
     let entity_mesh = mesh_entities(&entities, &assets, &mut mesh);
+    let block_entity_mesh = mesh_block_entities(&grid, &assets, &mut mesh);
     let t_mesh = t.elapsed();
     eprintln!("entities: {entity_stats:?} | meshed: {entity_mesh:?}");
+    eprintln!(
+        "block entities: {} | meshed: {block_entity_mesh:?}",
+        grid.block_entity_count()
+    );
     assert_eq!(entity_mesh.drawn + entity_mesh.skipped, entities.len());
 
     let (mut o, mut c, mut tr, mut verts) = (0, 0, 0, 0);

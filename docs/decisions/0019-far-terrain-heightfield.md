@@ -1,6 +1,6 @@
 # 0019: Far terrain is a column heightfield in LOD rings, read from chunk heightmaps and drawn by every engine
 
-- **Status:** Accepted
+- **Status:** Accepted (decision 1 amended by [0052](0052-far-terrain-spans.md): far columns in rings L0–L2 keep air gaps)
 - **Date:** 2026-11-30
 
 ## Context

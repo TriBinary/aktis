@@ -3,74 +3,79 @@
 //! Image workspace (task 8).
 
 mod deliver;
+mod dock;
 mod file;
 mod header;
 mod image;
 mod inspector;
+mod materials;
+mod menus;
 mod panels;
 mod video;
 mod viewport;
 
 pub(in crate::app) use image::ImageState;
 pub(in crate::app) use inspector::InspectorTab;
+pub(in crate::app) use inspector::props::PropsState;
+pub(in crate::app) use materials::MaterialsState;
 
 use super::*;
+use crate::strings::tr;
 
 impl AktisApp {
-    /// The workspace: menu bar and header, then the page. Video › Animate: timeline, transport
+    /// The workspace: the bar (and notes under it), then the page. Video › Animate: timeline, transport
     /// bar, Project panel with Camera moves, Inspector, viewport. Video › Deliver: see
     /// `deliver.rs`. Image: see `image.rs`.
     pub(in crate::app) fn workspace_ui(&mut self, ui: &mut egui::Ui) {
         self.edit_shortcuts(ui.ctx());
         self.play_shortcut(ui.ctx());
         self.tick_playback(ui.ctx());
-        egui::Panel::top("menu").show(ui, |ui| self.menu_ui(ui));
-        egui::Panel::top("header").show(ui, |ui| self.header_ui(ui));
+        self.sync_animated_spp();
+        egui::Panel::top("bar")
+            .exact_size(header::BAR_HEIGHT)
+            .frame(theme::bar_frame(egui::Margin::symmetric(12, 0)))
+            .show(ui, |ui| self.header_ui(ui));
+        if !self.project_notes.is_empty() {
+            egui::Panel::top("notes")
+                .frame(theme::bar_frame(egui::Margin::symmetric(12, 6)))
+                .show(ui, |ui| self.notes_ui(ui));
+        }
+        // Switching between Animate and Deliver fades the page in under the bar.
+        let page = match self.mode {
+            ProjectMode::Image => 0u8,
+            ProjectMode::Video => 1 + self.video_page as u8,
+        };
+        let opacity = theme::fade_in_on_change(ui, egui::Id::unique("page_fade"), page);
         match (self.mode, self.video_page) {
             (ProjectMode::Image, _) => self.image_ui(ui),
             (ProjectMode::Video, VideoPage::Deliver) => self.deliver_ui(ui),
             (ProjectMode::Video, VideoPage::Animate) => self.animate_ui(ui),
         }
+        ui.set_opacity(opacity);
         self.orbit_ui(ui.ctx());
         self.queue_add_ui(ui.ctx());
         // An edit becomes one undo step once it's finished: no mouse button held, no text
         // field being typed in.
         let ctx = ui.ctx();
         let settled = !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
-        self.history
-            .observe(&self.scene, &self.timeline, self.canvas, settled);
+        self.history.observe(
+            &self.scene,
+            &self.timeline,
+            self.canvas,
+            &self.views,
+            &self.variants,
+            settled,
+        );
     }
 
-    /// Video › Animate.
+    /// Video › Animate: the transport bar under the docked panes (Project, Camera moves,
+    /// Inspector, Timeline, viewport; `dock.rs`).
     fn animate_ui(&mut self, ui: &mut egui::Ui) {
-        if self.timeline_panel.open {
-            egui::Panel::bottom("timeline")
-                .resizable(true)
-                .default_size(280.0)
-                .min_size(120.0)
-                .show(ui, |ui| self.bottom_panel_ui(ui));
-        } else {
-            egui::Panel::bottom("timeline_bar")
-                .resizable(false)
-                .show(ui, |ui| self.bottom_panel_ui(ui));
-        }
         egui::Panel::bottom("transport")
             .resizable(false)
             .show(ui, |ui| self.transport_ui(ui));
-        egui::Panel::left("project").show(ui, |ui| {
-            let job = self.job_active();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.add_enabled_ui(!job, |ui| self.project_ui(ui));
-                ui.separator();
-                self.camera_moves_ui(ui);
-            });
-        });
-        egui::Panel::right("settings").show(ui, |ui| {
-            self.inspector_ui(ui);
-        });
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| self.viewport_ui(ui));
+        self.pack_options_panel(ui);
+        self.dock_ui(ui);
     }
 
     /// Right-drag look: hides and grabs the cursor for the drag and turns the camera by raw
@@ -168,11 +173,21 @@ impl AktisApp {
     /// Undo (`redo = false`) or Redo; the camera goes back on the timeline.
     pub(in crate::app) fn undo_redo(&mut self, redo: bool) {
         let changed = if redo {
-            self.history
-                .redo(&mut self.scene, &mut self.timeline, &mut self.canvas)
+            self.history.redo(
+                &mut self.scene,
+                &mut self.timeline,
+                &mut self.canvas,
+                &mut self.views,
+                &mut self.variants,
+            )
         } else {
-            self.history
-                .undo(&mut self.scene, &mut self.timeline, &mut self.canvas)
+            self.history.undo(
+                &mut self.scene,
+                &mut self.timeline,
+                &mut self.canvas,
+                &mut self.views,
+                &mut self.variants,
+            )
         };
         if changed {
             self.camera_override = CameraOverride::default();
@@ -182,89 +197,24 @@ impl AktisApp {
             );
         }
     }
-    /// The menu bar and the project notes under it.
-    pub(in crate::app) fn menu_ui(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                let item = |ui: &mut egui::Ui, label: &str, shortcut: &egui::KeyboardShortcut| {
-                    ui.add(egui::Button::new(label).shortcut_text(ctx.format_shortcut(shortcut)))
-                        .clicked()
-                };
-                if ui
-                    .button("Home")
-                    .on_hover_text("Shows the recent projects; this project stays open.")
-                    .clicked()
-                {
-                    self.screen = Screen::Home;
-                }
-                ui.separator();
-                if item(ui, "New…", &SHORTCUT_NEW) {
-                    self.open_new_project(self.mode);
-                }
-                if item(ui, "Open…", &SHORTCUT_OPEN) {
-                    self.request_replace(ReplaceProject::Open);
-                }
-                if ui
-                    .button("Open Project File…")
-                    .on_hover_text(
-                        "Opens a project file: an older single-file project (.aktis.toml), \
-                         or the project.aktis.toml inside a project folder.",
-                    )
-                    .clicked()
-                {
-                    self.request_replace(ReplaceProject::OpenFile);
-                }
-                ui.separator();
-                if item(ui, "Save", &SHORTCUT_SAVE) {
-                    self.save_project();
-                }
-                if item(ui, "Save As…", &SHORTCUT_SAVE_AS) {
-                    self.save_project_as();
-                }
-            });
-            ui.menu_button("Edit", |ui| {
-                let item = |ui: &mut egui::Ui,
-                            enabled: bool,
-                            label: &str,
-                            shortcut: &egui::KeyboardShortcut| {
-                    ui.add_enabled(
-                        enabled,
-                        egui::Button::new(label).shortcut_text(ctx.format_shortcut(shortcut)),
-                    )
-                    .clicked()
-                };
-                let can_undo = self
-                    .history
-                    .can_undo(&self.scene, &self.timeline, self.canvas);
-                let can_redo = self
-                    .history
-                    .can_redo(&self.scene, &self.timeline, self.canvas);
-                if item(ui, can_undo, "Undo", &SHORTCUT_UNDO) {
-                    self.undo_redo(false);
-                }
-                if item(ui, can_redo, "Redo", &SHORTCUT_REDO) {
-                    self.undo_redo(true);
-                }
-            });
-        });
-        self.notes_ui(ui);
-    }
-
     /// The project notes (missing world, read or write errors) with Dismiss.
     pub(in crate::app) fn notes_ui(&mut self, ui: &mut egui::Ui) {
         let mut dismiss = false;
         if !self.project_notes.is_empty() {
-            for (error, text) in &self.project_notes {
-                let color = if *error {
-                    egui::Color32::from_rgb(255, 120, 120)
-                } else {
-                    ui.visuals().warn_fg_color
-                };
-                ui.colored_label(color, text);
-            }
-            dismiss = ui.small_button("Dismiss").clicked();
-            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    for (error, text) in &self.project_notes {
+                        if *error {
+                            theme::error(ui, text);
+                        } else {
+                            theme::warn(ui, text);
+                        }
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    dismiss = ui.small_button(tr().dismiss).clicked();
+                });
+            });
         }
         if dismiss {
             self.project_notes.clear();

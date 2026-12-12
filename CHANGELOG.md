@@ -6,6 +6,629 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-10
+
+Milestones M10–M22 and M24: biomes and world look, camera and lens, sky and atmosphere,
+water, materials and lighting, output and render workflow, block entities, entities and
+players, selection and imports, animation II, projects II, big worlds II, and shader-pack
+compatibility II and III (Photon, Sildur's Vibrant, Complementary Unbound, coloured block
+light). It also brings the Chinese UI, the macOS menu bar and Finder opening of projects
+from M23. Tested by hand on macOS (Apple Silicon); Windows is built and tested in CI but not
+yet smoke-tested by hand (M23). Projects from 0.1.x still open.
+
+### Added
+
+- Shader packs: coloured block light works in BSL (`MULTICOLORED_BLOCKLIGHT`) and
+  Complementary (`COLORED_LIGHTING`). Their shadow programs write the light voxels from
+  the vertex stage, which now runs again as a compute pass (ADR 0054).
+- Shader packs: Photon v1.4, Sildur's Vibrant v2.02 and Complementary Unbound r5.10.1
+  build and render. Photon still shows dark block sides away from the sun.
+- Shader packs: Iris feature flags (`iris.features.required/optional`) define
+  `IRIS_FEATURE_*` for what Aktis supports; a pack that requires a missing one fails with
+  an error naming it. `mc_chunkFade` and the block-emission `at_midBlock.w` are filled.
+
+- Chinese UI: Edit › Language › 简体中文 switches the whole interface to Simplified
+  Chinese at once, the macOS menu bar and shader-pack option labels (from the pack's
+  `zh_cn.lang`) included. The translation is a first draft awaiting review. A bundled Noto
+  Sans SC font (about 2.5 MB) draws Chinese text, so Chinese project and world names also
+  show in the English UI.
+
+- macOS: double-clicking a project in Finder opens it in Aktis, in a new tab when Aktis is
+  already running.
+
+- macOS: File, Edit and Window are in the system menu bar, with an Aktis menu (About,
+  Hide, Quit) and Window › Minimize; the workspace bar no longer holds them. ⌘Z in a text
+  field still undoes the typing, and Quit asks about unsaved changes and a running queue.
+
+- Overhangs far away: far terrain within about 112 chunks of the detail area now shows
+  arches, overhangs, cliff caves and the space under tree canopies in every engine,
+  instead of filling them in solid. Caves that are sealed off stay filled. Reading far
+  terrain takes about twice as long, and the memory estimate per far column is higher.
+
+- Image renders up to 65 536 px a side (Video stays at 16 384). Path-traced frames too
+  large for the GPU are written to PNG and EXR tile by tile, so a frame never has to fit in
+  memory; JPEG stays limited to 16 384 px (larger JPEG jobs write PNG). Stop keeps the
+  tiles done so far.
+
+- Follow camera for render jobs (Deliver page, `[output] follow_camera`): each frame's
+  detail area is centred on that frame's camera, so long camera paths stay in full detail.
+  It also works from the command line.
+
+- Far lights in the path tracer: lava and other glowing blocks in far terrain now glow and
+  light the terrain around them, sampled like near lights.
+
+- Hide caves (world look, on for new projects): faces that only sealed caves show are
+  left out of the mesh, which cuts the quads by up to about half around spawn when far
+  terrain surrounds the area. The camera's cave stays; older projects open with it off.
+
+- Saves from before 1.13 (1.2–1.12.2) load: numeric block ids and data values become
+  today's blocks through a handmade table, with fence, pane, wall, stair, chest, door and
+  redstone connections worked out from their neighbours, bed, banner, skull and flower-pot
+  looks from their block entities, old biomes, and old paintings, item frames, armor stands
+  and mobs. Saves from before 1.2 (McRegion) show "Made before 1.2: not supported".
+
+- Several open projects: up to 8 projects stay open as tabs in the workspace bar. New and
+  Open add a tab instead of replacing the project; switching keeps each project's undo
+  history, render queue and renders. Only the front project keeps its world loaded.
+
+- Dockable panels: in the Image workspace and Video › Animate, the Project, Views (or
+  Camera moves), Inspector and Renders (or Timeline) panes can be moved, stacked and
+  closed. The layout is kept per mode; the new Window menu reopens panes and resets the
+  layout.
+
+- macOS: Finder shows an Aktis project folder as one file with a document icon, and the
+  project dialogs pick it as a file. Double-clicking a project starts Aktis but doesn't
+  open it yet.
+
+- Unicode text on signs and text displays: characters outside the font's bitmap pages
+  (Chinese, Japanese, most symbols) now draw with the game's Unicode fallback font instead
+  of a hollow box.
+
+- Pass viewer: with Passes on, Render › Show draws one light pass (sun, sky, block light or
+  emission) instead of the image, through the exposure and tonemapper, without losing
+  samples. Render › Pass PNGs makes renders also write each light pass as a PNG beside the
+  frame (`0001_sun.png`…).
+
+- Inspect a block: Inspector › Materials › Inspect, then a click in the viewport, shows the
+  block's id, position, state, biome and the material override that applies; Edit material
+  opens that override, adding one for the block if none applies.
+
+- Diorama preset: Inspector › Camera › Diorama sets an isometric view of the whole loaded
+  area, a clip box at its edges and a transparent background in one step. The
+  orthographic Height now goes up to 4096 blocks.
+
+- Copy settings: File › Copy Settings From… copies chosen groups of settings (camera, sun
+  and sky, water, fog, materials, post, render, output) from another project into the open
+  one. The scene groups are one undo step.
+
+- Project templates: File › Save as Template… saves a project's settings (mode, canvas,
+  frame rate, engine, lighting, materials, post, output and variants; the world when asked)
+  under a name, and the New Project dialog's Start from lists templates above the recent
+  projects. Picking a template sets the mode and canvas too.
+
+- Image variants: Image projects get a Variants list of saved sun, sky and fog settings.
+  Clicking one applies it, and Render variants renders the current view once per variant
+  into the Renders strip, labelled "View · Variant". Saved as `[[variants]]` in the project
+  file (format 2 still; older builds ignore it). ADR 0046.
+
+- View pictures: each saved view in an Image project shows a small picture of the
+  viewport, taken when the view is saved and retaken by ⋯ › Update (which also moves the
+  view to the camera). Pictures are saved as `views/NNNN.png` in the project folder and
+  named by the view's new `picture` field. Saving, updating, renaming and deleting views
+  are now undo steps.
+
+- Graph editor: the Timeline tab's Dope sheet / Graph switch shows keyed tracks as value
+  curves (one per component for colours and vectors). Keys drag in time and value, and a
+  new Bézier key mode has handles to drag (aligned; Alt moves one side). Keys store the
+  handles as optional `in` and `out` fields; the project format stays 2. ADR 0044.
+
+- More values can be animated: Samples (each frame of a job renders to the samples keyed
+  at that frame, and the viewport follows the playhead), the sky colour, sky map pitch and
+  roll, gradient stops, moon and stars, fog layers and material override values (emission,
+  smoothness, metalness, IOR, subsurface). The dope sheet also gains the Weather, Night,
+  Block light, Light groups and Render groups and a group per material override.
+
+- Animated block textures play in Video projects: water, lava, fire, sea lanterns and
+  other textures with a `.mcmeta` animation show their frame at the playhead (20 ticks per
+  second, with `interpolate`), in the viewport and in renders, with every engine. Their
+  LabPBR maps animate too. Image projects and stills show the first frame.
+
+- Temporal denoising: Video projects get a Temporal checkbox under Denoise. Path-traced
+  animation renders then blend each denoised frame with the previous one, following the
+  camera, which calms the shimmer the denoiser leaves at low sample counts (on a test pan
+  the change between frames falls to about a third). Saved as `[engine] temporal_denoise`.
+  ADR 0045.
+
+- Props II: props can be cows, mooshrooms, pigs, sheep, chickens, squid and glow squid
+  (with their variants, wool colour, sheared and baby; position, yaw and head animate).
+  Players and armor stands wear armour and hold items, picked from a searchable list of
+  the game's items, with a dye colour for leather. A gizmo on the selected prop in the
+  viewport moves it along x, y, z and turns it, snapping to 1/16 block (Shift: whole
+  blocks, 15°), and keys the move when the stopwatch is on. Amends ADR 0037.
+
+- A world opened without a custom centre loads around the animated camera instead of
+  spawn, so it doesn't reload right after opening; queued jobs use the camera at their in
+  point.
+
+- Shader-pack options: Options in the Render tab's Shader pack section opens a panel with
+  the pack's own screens, sliders, profiles and labels. Changes rebuild the pack half a
+  second after the last edit, Reset goes back to the pack's defaults, and the row shows
+  how many options are changed. Values are saved in the project per pack (by file name),
+  so render-queue jobs and `aktis render` use them too. The first time a project uses a
+  pack, the options set in the game (Iris's `shaderpacks/<pack>.txt`) are the starting
+  values. ADR 0041.
+
+- Shader-pack compute passes and images: packs' `.csh` programs run (`setup`, `begin`,
+  `shadowcomp`, `prepare`, `deferred`, `composite`, `final`, with their `_a`…`_z`
+  letters), as do `begin` and `shadowcomp` full-screen passes, `colorimgN` /
+  `shadowcolorimgN` images and `image.<name>` custom images (1D, 2D, 3D, screen-relative,
+  cleared or kept). BSL's coloured-light volume builds. ADR 0042.
+
+- Shader-pack custom textures: raw files (`TEXTURE_1D/2D/3D` with a format and size, such
+  as colour LUTs), resource locations (`namespace:path`, from the world's jar, mods and
+  resource packs; animated textures use their first frame) and the block atlas
+  (`minecraft:textures/atlas/blocks.png`) load, as do `texture.setup/begin/shadowcomp`
+  lines. Programs may read them through `sampler1D`, `sampler3D` and integer samplers.
+
+- Shader packs' `dh_shadow` program: far terrain casts shadows within the pack's shadow
+  distance (unless the pack sets `dhShadow.enabled = false`). The loaded area's own blocks
+  cast the shadows there.
+
+- Shader packs draw entities and props with `gbuffers_entities`, block entities (sign
+  text, banners, heads, decorated pots, end portals and gateways) with `gbuffers_block`
+  and beacon beams with `gbuffers_beaconbeam`, plus their translucent versions, with
+  `entityId` from the pack's `entity.properties` and `blockEntityId` from its
+  `block.properties`. In the shadow pass they use `shadow_entities` and `shadow_block`,
+  and `shadowEntities = false` / `shadowBlockEntities = false` leave them out, so with BSL
+  and Complementary entities no longer cast shadows. Before, all of these were drawn as
+  terrain.
+
+- Shader packs draw the scene's clouds (Light → Clouds) with `gbuffers_clouds`: the same
+  boxes as the path tracer and preview, shaded per face like the game's, or a flat layer
+  with the pack's `clouds=fast`. Packs that set `clouds=off` (BSL, Complementary) keep
+  drawing only their own clouds.
+
+- Weather for shader packs: Light → Weather → Rain (0–1, keyable) makes it rain. Packs get
+  `rainStrength` and `wetness`, a greyer sky and fog, a fading sun, moon and stars, and
+  `gbuffers_weather` streaks round the camera that stop under roofs, with the resource
+  pack's `rain.png`, or `snow.png` in cold biomes. Projects save it as `[weather] rain`.
+  The preview and path tracer ignore it. ADR 0043.
+
+- Shader packs draw the moon in the scene's phase (Light → Night → Phase, or the date's
+  phase), from the resource pack's phase textures, instead of always the full moon.
+
+- Chunk map: Viewport | Map in the top-right corner of the viewport shows a top-down map
+  of the Project panel's save, coloured from its blocks and biomes (Surface) or one colour
+  per biome (Biomes). Drag to pan, scroll to zoom from 8 points a block to 16 blocks a
+  point; spawn, the save's players and the camera are marked, the area to load is
+  outlined, and the block position and biome under the pointer show at the bottom left.
+
+- Selecting on the map: Radius | Chunks on the map. With Radius a click sets the Project
+  panel's centre; Chunks starts from the radius square, and a drag adds chunks, a right or
+  Shift drag removes them, and a middle drag pans. Only the chosen chunks load; far
+  terrain surrounds them, and the panel shows the chunk count with a Clear button and
+  the memory estimate (a chunk set is never shrunk, it warns instead). Saved in project
+  files as `[world] chunks` row runs.
+
+- Structure files: File › Open Structure… (or dropping a file on the window) opens a
+  vanilla `.nbt`, a Sponge `.schem` (versions 1–3) or a Litematica `.litematic` as the
+  world, with the Project panel's instance. It stands on a grass floor (Floor in the
+  Project panel), with its signs, banners, heads, mobs, armor stands and displays, lit from
+  the sky and its lamps, and the camera frames it. Dropped on Home it starts a new Image
+  project. Saved as `[world] structure`; live reload reloads the file when it changes.
+  ADR 0040.
+
+- More launchers: instances of MultiMC and PolyMC, the CurseForge app and the Modrinth App
+  are listed next to vanilla and Prism ones, labelled with their launcher ("My Pack ·
+  1.21.4 (CurseForge)"). PolyMC, CurseForge and Modrinth folders are found on start; Add
+  folder takes any launcher's data folder, its instances folder or one instance. Old
+  MultiMC jars under `versions/` are found too.
+
+- Mod assets: an instance's mod jars (`mods/*.jar`, `.disabled` ones skipped) load between
+  the client jar and the resource packs, so modded blocks draw with their own blockstates,
+  models and textures, and modded biomes and block tags are known. A Mods switch in the
+  Project panel turns them off (`[world] mods`); the Loaded box shows how many loaded.
+  `--mod <jar>` adds one on the command line. Blocks a mod draws with its own code still
+  show as unknown.
+
+- Older worlds: saves from 1.13 to 1.17 load, with their biomes, light, signs and other
+  block entities, mobs and armor stands, far terrain and chunk map. Renamed blocks (tall
+  grass, paths, signs, chains, cauldrons, walls…) show with today's models, and old
+  structure files get the same renames. Saves from before 1.13 aren't supported; the
+  Project panel says so.
+
+- Large chunks and pack overlays: chunks too big for their region file (saved by the
+  game in a `.mcc` file of their own) now load instead of counting as failed. Resource
+  packs' overlays (sub-folders a pack uses for some game versions) apply when they match
+  the instance's version, so such packs show the files meant for it.
+
+- Clip box: Inspector › Light › Clip cuts the world down to a box of whole blocks, in
+  every engine and without reloading. Blocks outside it, far terrain, entities and props
+  included, don't show, cast shadows or give light; cut faces stay open. On fills the
+  loaded area, Fit resets to it, and Min and Max can be keyed (`clip.min`, `clip.max`).
+  Saved as `[clip]` in the scene. Shader packs get the cut in their terrain, water and
+  shadow programs. ADR 0039.
+
+- Mobs: cows, mooshrooms (with their mushrooms), pigs, sheep (in their wool colour, or
+  sheared), chickens, squid and glow squid from the save are drawn in their rest pose in
+  every engine, with the 26.x cold and warm variants and babies.
+- Armor stands from the save are drawn in their pose, with arms and base plate as saved,
+  their armour (leather in its dye) and the items in their hands and on their head.
+- Players from the save are drawn with their skin (wide or slim), armour and held items.
+  Their skin is looked up when Skins › Download is on; otherwise they wear the default
+  skin.
+- World › Mobs, Armor stands and Players switch these on and off; Players starts off.
+  Saved in the project's `[world]` table.
+- Paintings with variants from the save's datapacks, or written inline, now show.
+- Props: Inspector › Props places players and armor stands by hand. Place stands a prop on
+  the block you click; position, facing and head, body, arm and leg angles can be set and
+  animated (`props.<name>.<field>` tracks). Players take a skin from a PNG or downloaded by
+  player name (only when you click), copied into the project's `skins/` with Classic or
+  Slim guessed. Saved as `[[props]]` in the project and drawn by every engine. ADR 0037.
+- Special items: chests, shulker boxes, banners (with their patterns), skulls and heads
+  (player heads with their skin), decorated pots (with their sherds), conduits, shields
+  (plain or with their banner pattern), tridents and copper golem statues now show in item
+  frames, item displays, mob and armor stand hands and on heads, matching their blocks.
+- Copper golem statues: the statue blocks show the golem in their pose (standing, sitting,
+  running or star) and copper stage, facing their way.
+
+- Sign text: signs and hanging signs show their text on both sides, in the resource pack's
+  font, with colours, bold, italic, underline, strikethrough and glowing text (which lights
+  the scene in the path tracer). ADR 0034.
+- Banners: standing and wall banners show their colour and pattern layers from the
+  resource pack, in all three engines. ADR 0035.
+- Heads and skulls: skeleton, wither skeleton, zombie, creeper, piglin, dragon and player
+  heads, on the floor or on walls. Player heads and custom texture heads show their skin
+  when it's in the skin cache, else the default skin for their UUID. ADR 0036.
+- Chests and shulker boxes: normal, trapped, ender and copper chests (single and double)
+  and all shulker boxes now show in every engine, with their lids closed.
+- Decorated pots, bells, lecterns, enchanting tables and conduits: pots show their sherd
+  patterns, bells their bell, lecterns with a book an open book, enchanting tables their
+  closed floating book and conduits their shell, in every engine.
+- Beacon beams, end portals and flames: beacons on a pyramid send a beam to the build
+  limit, coloured by the stained glass above, and it lights the scene in the path tracer;
+  end portals and gateways show a still starfield and glow; torches, soul and copper
+  torches, lit candles and candle cakes get glowing flames.
+- Maps in item frames show their picture, read from the save's map files, and stay
+  see-through where nothing is drawn. A map without a file still shows the map item.
+- Text displays: their text is drawn with the resource pack's font, wrapped, aligned, with
+  its background, opacity and shadow, on both sides; a set brightness makes it glow.
+- Item components: framed items and item displays use their dye colour, custom model data,
+  potion and map colours and `item_model`, so resource packs' custom models show.
+- Skin downloads: Home › Minecraft › Skins › Download (off by default) fetches player-head
+  skins from Mojang on the next load and keeps them in the cache folder.
+- Worlds now read block entities (signs, banners, heads, decorated pots) with their blocks.
+  A world with signs or banners uses 128 px texture layers so text stays sharp.
+
+- Export formats: the Image workspace's Export menu saves a render as PNG, PNG 16-bit, JPEG
+  or EXR, and Deliver adds PNG 16-bit, JPEG and EXR sequences (an EXR preset too). EXR
+  holds linear light before tonemapping, with the denoised image and a `noisy` layer.
+  Path-traced renders also keep `renders/NNNN.exr`, so later exports lose nothing. ADR 0030.
+- Tonemappers: Post › Tonemapping › Curve picks ACES (as before), AgX, Hable, Reinhard or
+  None for the path tracer and the preview's sky. Saved as `[post]`; changing it keeps the
+  samples.
+- Progress snapshots: Render › Snapshots saves a PNG every N samples while an Image render
+  runs (`renders/0004_s0064.png`).
+- Render passes: Render › Passes makes the path tracer also keep sun, sky and block light,
+  emission and depth; EXR frames and renders get them as layers, with albedo and normal.
+  ADR 0031.
+- Light groups: with Passes on, Post › Light groups changes the strength and colour of the
+  sun, sky and block light after rendering, without starting over. Each can be keyed.
+- Render dumps: path-traced renders save their samples to `dumps/` every few minutes
+  (Render › Dump every), on Stop and on quit. An interrupted queue job carries on from its
+  dump, the Renders strip's **Continue** adds samples to a stopped render, and **Merge…**
+  adds dumps rendered on other machines into one image. ADR 0032.
+- Adaptive sampling: Render › Adaptive stops tracing pixels once their noise is below
+  Render › Noise, so the samples go where the image is still noisy. The progress shows
+  "% done".
+- Tiled rendering: path-traced images too large for the GPU render in tiles instead of
+  smaller, up to the canvas limit of 16 384 px. Each tile is denoised on its own; Stop,
+  Continue, dumps and Merge… work tile by tile. ADR 0033.
+- Command line rendering: `aktis render <project>` renders a project without a window
+  (`--spp`, `--out`, `--set key=value`, `--frames`, `--queue`); `--seed-offset` and
+  `--dump` render parts on several machines and `--merge` joins them. See
+  `aktis render --help`.
+- Faster convergence: the path view traces as many passes per frame as fit in 12 ms of GPU
+  time instead of one, so images clean up several times faster on a fast GPU.
+- Material overrides: the Inspector's new Materials tab gives blocks, block tags
+  (`#minecraft:leaves`, read from the game and the world's datapacks) or groups (Glass,
+  Leaves, Plants, Ores, Metal blocks) their own emission, smoothness, metalness, index of
+  refraction, refraction and subsurface scattering, without a PBR pack. Saved in the project
+  as `[[materials]]`; path tracer only. ADR 0028.
+- Refractive glass: glass with a refractive override bends light like water, and joined
+  glass tints light the deeper it goes. Render › Tint cap lets tinted glass pass more light.
+  New projects make all glass refractive; older projects keep see-through glass.
+- Subsurface scattering: leaves and plants (and any block given Subsurface) let light
+  through to their shadow side. On for leaves and plants in new projects.
+- Light grid: the path tracer picks nearby glowing blocks more often, so scenes with many
+  lights are much less noisy at the same samples. Render › Light cell sets its size. ADR
+  0029.
+- Light and sun sampling: Render › Lights (None, One, Block, All) and Render › Sun (Fast,
+  Importance, High). High renders caustics through water and refractive glass. Light ›
+  Block light › Strength scales every glowing block and can be keyed.
+- Glowing textures as lights: blocks that glow only through a LabPBR emission map now light
+  their surroundings smoothly instead of only through lucky bounces.
+- Water waves: Light › Water › Waves gives water moving waves (Noise, which never repeats,
+  or Tiled, which repeats every 8 waves) with a keyable height and frequency. They follow the
+  timeline and show in the path tracer and the preview. New projects start with Noise; older
+  projects keep still water. ADR 0027.
+- Water plane: Light › Water › Plane adds endless water at a chosen level that reaches the
+  horizon, everywhere or only outside the loaded area and the far terrain. Path tracer and
+  preview.
+- Water clarity and colour: Light › Water › Clarity sets how deep water takes on its colour
+  (it was fixed at 8 blocks), and Colour picks the biome colour or a custom one. Both can be
+  keyed.
+- Murky water: Light › Water › Murk makes water scatter light, so sunbeams show under water
+  in the path tracer.
+- Flowing water in the preview: sloped and side faces of water and lava use the flowing
+  texture, turned to the way they flow.
+- Physical sky: a new sky model with real sunsets and twilight (sunlight scattered by air,
+  haze and ozone). Light › Sky › Model switches between Physical and Preetham; Haze works
+  with both. New projects start with Physical, older projects keep Preetham. The preview
+  shows the Physical sky behind the world too. ADR 0026.
+- Seen brightness: Light › Sun and Sky get Intensity and Seen sliders. Seen changes only how
+  bright the sun disc and the sky look to the camera, not the light they give; Sun › Disc
+  hides the disc while it keeps lighting the scene. Both can be keyed.
+- Clouds: Light › Clouds lays the resource pack's `clouds.png` over the world as game-style
+  boxes. The path tracer lights them and they cast shadows; the preview shows them behind the
+  world. Height and offset can be keyed, so the clouds can drift. Off in new projects.
+- Moon and stars: once the sun sets, the moon (opposite it, with the resource pack's phase
+  texture) lights the scene dimly and stars come out in the path tracer. Light › Night sets
+  the moon's brightness, its phase (or the date's, with a sun from time) and the stars.
+  Shader packs get the moon phase too.
+- Fog layers: Light › Fog › Add layer puts a band of fog at a chosen height (thickness and
+  density per layer, up to 4) on top of the height fog, for mist in valleys or a cloud
+  deck. The path tracer and the preview show them.
+- Sun from time: Light › Sun › Position › Time places the sun from a latitude, longitude,
+  date and time of day. Time can be keyed, so a day can pass in an animation.
+- Skybox skies: Light › Sky › Model › Skybox takes six face images (pick a folder with
+  `px`…`nz` or `right`…`back` files, or each face). They light the scene like an HDRI and
+  turn with the same controls.
+- HDRI skies: Light › Sky › Model › HDRI lights the scene with an `.hdr`, `.exr` or `.png`
+  panorama or light probe, copied into the project's `sky/` folder. Yaw (keyable), Pitch,
+  Roll and Mirror turn it. Bright parts are sampled directly, so small light sources in the
+  image render with little noise. The preview shows it too. Saved as `[sky.map]`.
+- Colour and gradient skies: Light › Sky › Model has Colour (one colour everywhere) and
+  Gradient (colours by height above the horizon, 2–8 stops edited in the panel). Both light
+  the scene and show in the preview. Saved as `sky.color` and `[[sky.gradient]]`.
+- Transparent background: Light › Sky › Transparent leaves the sky out of the image (it
+  still lights the scene). PNGs keep the alpha, fog is partly see-through, and the denoiser
+  keeps it; videos use ProRes 4444 with alpha (H.264 and H.265 have none). The viewport
+  shows a checkerboard behind the image. Path tracer and preview; shader packs ignore it.
+
+- Depth of field in the path tracer: the Camera tab's new Lens section sets the Aperture
+  (lens radius in blocks; 0 keeps everything sharp, as before) and the Focus distance. Both
+  can be keyed in Video projects, and saved views keep them. Saved as `camera.aperture` and
+  `camera.focus_distance`; older projects open unchanged. ADR 0025.
+- Lens shift: Shift X and Shift Y in the Camera tab move the frame without turning the
+  camera, so tall buildings keep straight vertical lines. Works in every engine and can be
+  keyed.
+- Aperture shapes: the Camera tab's Shape sets how out-of-focus lights look (bokeh):
+  Circle, Hexagon, Pentagon, Star, Soft, or Image, a greyscale PNG of your own that is
+  copied into the project's `lens/` folder. Path tracer only.
+- Orthographic camera: Projection in the Camera tab switches between Perspective and
+  Orthographic, whose Height (view height in blocks) can be keyed. Isometric NE, NW, SE and
+  SW buttons turn the camera into a true isometric view from that corner. Works in every
+  engine; saved views keep it.
+- Wide projections in the path tracer: Fisheye and Stereographic (FOV up to 360° and
+  300°), 360° (a full equirectangular panorama; choosing it sets the canvas to 2:1) and
+  Panoramic (360° across, FOV up and down). The preview and shader packs show a normal
+  perspective view instead.
+- VR stereo in the path tracer: VR left, VR right and VR both (left eye on top) render
+  360° stereo panoramas for headsets. Eye gap sets the distance between the eyes (6.5 cm
+  by default) and can be keyed; the canvas is set to 2:1, or 1:1 for both eyes.
+- Motion blur in Video projects: the path tracer blurs camera motion over the shutter
+  angle (Shutter on the Render tab, 180° by default, 0 turns it off). The viewport shows it
+  at the playhead; frames where the camera stands still look exactly as before.
+- Click to focus: Pick in the Camera tab, then click a block in the viewport to set the
+  Focus distance (Esc cancels). It picks whole blocks, so on slabs or plants it can be up
+  to a block off.
+
+- Light motion in the UI: hover fades, the Inspector's tab underline and segmented controls
+  slide to the new choice, nav-tab underlines grow from the centre, and Home ↔ workspace,
+  Animate ↔ Deliver and dialogs fade in (dialogs also rise a few points). All within
+  120 ms. Edit › Reduce motion turns every animation off and is remembered.
+- Keyboard focus is visible on custom-drawn controls (segments, tabs, thumbnails, the
+  ΑΚΤΙΣ mark, timeline buttons): a thin white outline after Tab or an arrow key. Screen
+  readers now get names and states for them, and panel row labels are real labels.
+- Clickable labels and thumbnails show the pointing hand. Enter creates a project in the
+  New Project dialog.
+- Video export needs nothing installed: release packages now ship a small LGPL ffmpeg
+  (FFmpeg 9.1) next to `aktis`, built by `scripts/build-ffmpeg.sh`. It encodes H.264 and
+  H.265 with the system's own encoders (VideoToolbox on macOS, Media Foundation on Windows)
+  and ProRes with ffmpeg's own encoder. Aktis uses it unless you choose another ffmpeg in the
+  Output section. The Quality (CRF) setting becomes a bitrate for these encoders. Each
+  package carries the LGPL text and source details in `licenses/ffmpeg/`, and each GitHub
+  Release attaches the exact source archive. ADR 0024.
+- The Aktis logo is now the app icon on both platforms: in the macOS `Aktis.app` bundle
+  (Finder, Dock, Launchpad) and the `.dmg`, on `aktis.exe` (Explorer, taskbar, Start menu
+  shortcuts), on the Windows installer, and as the window icon at run time (before, the window
+  showed egui's default icon). The logo also heads the README. The icons live in
+  `crates/aktis-app/assets/icon/`; `scripts/make-icons.sh` regenerates them from the master
+  PNG.
+- Bundled fonts (SIL OFL 1.1, in `crates/aktis-app/assets/fonts/` with their licences):
+  Inter for the UI, JetBrains Mono for numbers, and a Greek/Latin subset of GFS Didot for
+  the banner. Release packages carry their licence texts in
+  `licenses/fonts/`.
+- A Claude Code project skill, `bump-version` (`.claude/skills/bump-version/`): asked to
+  "update the version to X.Y.Z", an agent prepares the release (Cargo version, lockfile,
+  changelog, README, roadmap, release doc), runs the checks and proposes the commit
+  message. It never commits, pushes or tags.
+- Biome colours (M10): grass, leaves, leaf litter and water take each biome's colour in
+  every engine and in far terrain. Colours come from the client jar's biome files (and a
+  save's datapacks) and the resource packs' colormaps, with the dark forest and swamp
+  modifiers. Biome blend (0–7 blocks, default 2) fades the edges, as in the game. Shader
+  packs get the camera's biome in `biome`, `temperature`, `rainfall` and
+  `biome_precipitation`.
+- Blocks without a model (modded, or newer than the jar) show as a magenta-black cube; the
+  World section's Unknown switch hides them instead. The Loaded box counts them and lists
+  them on hover.
+- The Camera tab's To player button moves the camera to where the save's player stands and
+  looks.
+- The World section says "Open in Minecraft" when the game has the save open. Live reload
+  (off by default) reads chunks again when the game saves them and rebuilds the world on
+  screen.
+- New `[world]` keys in project files: `biome_blend`, `unknown_blocks`, `watch`. Older
+  files open with the defaults.
+
+### Fixed
+
+- The bundled ffmpeg didn't build on Windows (`scripts/build-ffmpeg.sh` asked `make` for
+  `ffmpeg`, but on Windows FFmpeg's target is `ffmpeg.exe`), which failed CI's ffmpeg job
+  and would have failed the Windows release packages.
+- Windows: DX12 now compiles shaders with Microsoft's DXC (`dxcompiler.dll`, shipped next
+  to `aktis.exe` and fetched by the build). With the old FXC the path tracer took many
+  minutes to compile, which hung CI's Windows tests and would have stalled the first
+  path-traced render. ADR 0055.
+- Windows clippy failed on the macOS menu bar's strings, which only macOS reads.
+- The path tracer's shader compiles about 8× faster on macOS (1.7 s instead of 13 s on an
+  M-series Mac): fog, cloud and surface events share one copy of the sun, sky-image and
+  glowing-block sampling, and every light mode one light sample. Metal had compiled the
+  scene traversal 25 times; on CI's virtual GPU it gave up. Renders are unchanged.
+- For contributors: `aktis-app`'s GPU tests take turns, and a test keeps the number of
+  inlined copies of the path tracer's heavy functions under a budget. The frame-budget test
+  no longer depends on how fast the GPU is.
+- Shader packs: matrix and struct varyings, fragment inputs the vertex stage doesn't
+  write, `vec3` fragment outputs, signed `%`, stage files without `#version`,
+  `packHalf2x16`, 3D custom textures named like a colour buffer, and custom uniforms with
+  `.0.1` matrix indexes or `CAT_*`/`PPT_*` names no longer break a pack.
+
+- Bed items (in frames, displays and hands) drew their foot over their head; the foot is
+  now one block behind, as the 26.x item definitions place it.
+- Camera › To player found no player in 26.x saves, which keep player files in
+  `players/data/`.
+- The New Project dialog no longer changes size when switching between Image and Video.
+- Unchosen segments in segmented controls (Grid / List, mode filter, engine …) gave no
+  hover feedback; they now brighten.
+- The Inspector's Render tab showed the Viewport section twice. It now shows it once.
+- Opening the Light tab (or touching a slider whose value reads like "8.0 blocks" or
+  "Waning gibbous") made the Inspector grow wider every frame, squeezing the viewport.
+  Sliders now leave room for their real value box, and a row wider than the Inspector is
+  clipped instead of widening it.
+
+- CI's docs build (`cargo doc` with `-D warnings`) failed on two doc comments in `aktis-app`
+  whose `<stem>` / `<name>` placeholders rustdoc read as unclosed HTML tags. They are now
+  in code spans.
+- Add folder on a single Prism instance looked for the client jar two folders up, which
+  missed it when the instances folder had been moved (`InstanceDir`). It now finds the
+  instance's real data folder.
+
+### Changed
+
+- Shader packs: `MC_OS_MAC` is no longer defined on macOS; packs used it to work around
+  Apple's OpenGL, and Complementary turned coloured light off with it.
+
+- Re-centring keeps the overlap: when the camera leaves the middle of the detail area,
+  only the chunks entering it are read and swapped into every engine, and the rest stays
+  as it is. Far terrain reads only the chunks it lacks or needs finer. A re-centre takes
+  about a third less time in the background, and the path tracer and shader packs no
+  longer rebuild their whole world afterwards.
+
+- Chunk streaming: the detail area now slides with the camera a chunk at a time, so it
+  stays centred on the camera as you fly. New block textures the chunks bring are added
+  to the engines' textures in place instead of rebuilding the world.
+
+- Live reload updates only what the game saved: changed chunks and the ring round them
+  are re-meshed and swapped into every engine in place, so the rest of the world stays
+  and nothing reloads. It also watches the far terrain's chunks and refreshes them. When
+  a change brings new block types or changed block entities, or touches more than a
+  quarter of the chunks, the world is rebuilt as before.
+
+- Switching engines no longer re-meshes the world: the mesh is kept, so the Path Tracer
+  and shader packs build their geometry from it (about half the time on big worlds). The
+  memory budget counts the kept mesh, so the estimate for the Path Tracer and shader packs
+  is a little higher.
+
+- All UI text now comes from one table (`crates/aktis-app/src/strings/`), ready for
+  translations; English is the only language so far. A test fails on UI text written
+  elsewhere.
+
+- Merge… now runs in the background: the Renders strip shows a spinner while it works and
+  the app stays responsive. Adaptive sampling counts finished pixels without pausing the
+  viewport; the count may lag a pass or two.
+
+- New Project › Start from (a template or a project) now also takes the variants and
+  output settings, and copies the sky images the scene names into the new project.
+
+- `--world` also takes a structure file (`.nbt`, `.schem`, `.litematic`).
+- For contributors: the block light-level table moved from `aktis-render` to `aktis-world`
+  (`aktis_world::light_level`; `aktis_render::mesh::light_level` still works).
+- The preview draws stained glass, water and other see-through blocks back to front, so
+  overlapping ones blend in the right order from any side.
+- Apply now sits below the Resource packs section, so it stays visible when the section is
+  closed. It also applies Biome blend and Unknown.
+- Far terrain keeps a biome per column (10 bytes per column instead of 8), and the path
+  tracer's far field 12 bytes per column instead of 8.
+- M24 (shader-pack compatibility III) is done (2026-12-10). Its leftovers moved to M23
+  (the Windows smoke test) and to the new M25 (Photon's side lighting and coloured
+  lights, storage buffers, vertex-stage atomics and entity voxels). Smoke-test rows
+  140–141 cover it.
+- M22 (big worlds II) is done (2026-12-10). Its leftover moved to M23 (the Windows smoke
+  test). Smoke-test row 136 covers it.
+- M21 (projects II) is done (2026-12-07). Its leftovers moved to M23 (the Windows smoke
+  test, Finder opening a double-clicked project, the Chinese UI). Smoke-test rows 124–135
+  cover it.
+- M20 (animation II) is done (2026-12-06). Its leftover moved to M23 (the Windows smoke
+  test). Smoke-test rows 121–123 cover it.
+- M19 (shader-pack compatibility II) is done (2026-12-06). Its leftovers moved to M23 (the
+  Windows smoke test) and the new M24 (Photon, Sildur's Vibrant and Complementary Unbound,
+  Iris feature flags, image writes from vertex stages). Smoke-test rows 119–120 cover it.
+- M18 (selection & imports) is done (2026-12-06). Its leftovers moved to M23 (the Windows
+  smoke test) and M22 (pre-1.13 saves). Smoke-test rows 111–118 cover it.
+- M17 (entities & players) is done (2026-12-05). Its leftovers moved to M23 (the Windows
+  smoke test), M20 (armour and held items on props, mobs as props, a move gizmo) and M19
+  (shader packs' `gbuffers_entities`). Smoke-test rows 105–110 cover it.
+- M16 (block entities) is done (2026-12-04). Its leftovers moved to M23 (the Windows
+  smoke test), M17 (special item renderers, copper golem statues, datapack painting
+  variants), M19 (shader packs' `gbuffers_block`) and M21 (the Unicode font fallback).
+  Smoke-test rows 99–104 cover it.
+- M15 (output & render workflow) is done (2026-12-04). Its leftovers moved to M23 (the
+  Windows smoke test), M21 (a pass viewer and pass PNGs; Merge… and the adaptive count off
+  the UI thread) and M22 (images past 16 384 px). Smoke-test rows 92–98 cover it.
+- M14 (materials & lighting) is done (2026-12-04). Its leftovers moved to M23 (the Windows
+  smoke test), M20 (keying material override values) and M22 (lights in far terrain).
+  Smoke-test rows 86–91 cover it.
+- M13 (water) is done (2026-12-03). Its leftovers moved to M23 (the Windows smoke test) and
+  M20 (flowing water and lava textures that animate). Smoke-test rows 80–85 cover it.
+- M12 (sky & atmosphere) is done (2026-12-03). Its leftovers moved to M23 (the Windows
+  smoke test) and M19 (the shader packs' moon showing its phase). Smoke-test rows 70–79
+  cover it.
+- M11 (camera & lens) is done (2026-12-03), with nothing left over but the Windows smoke
+  test (M23). Smoke-test rows 62–69 cover it.
+- M10 (biomes & world look) is done (2026-12-03). Its leftovers moved to M22
+  (live reload of changed sections only) and M18 (biomes of 1.13–1.17 chunks). Smoke-test
+  rows 57–61 cover it.
+- The roadmap now plans milestones M10–M23. Each one lists its tasks, how to check them, and
+  the questions to settle first, with defaults. They cover everything that was planned after
+  0.1.0, plus features studied in Chunky (biome colours, depth of field and other projections,
+  Nishita and HDRI skies, water waves, material overrides, render dumps, block entities,
+  players and more). The Chunky items are to be re-implemented, never copied, because Chunky
+  is GPL-3.0.
+
+- The denoiser is built in by default: `denoise` is now a default feature, and the first
+  `cargo build` downloads the pinned Open Image Denoise 2.5.1 package (checked against
+  Intel's SHA-256) into `.oidn/`. `cargo run` and `cargo test` find it without `OIDN_DIR`,
+  `--features` or `PATH` changes. `--no-default-features` builds without it. CI checks both
+  ways, and a new CI job encodes every video preset with the bundled ffmpeg. ADR 0024.
+
+- Video formats the ffmpeg in use has no encoder for are greyed out ("Not in this ffmpeg"),
+  and the encoder is chosen from what that ffmpeg has: x264/x265 if present, else the
+  system's.
+
+- New look, "Graphite" (ADR 0023): a dark, flat, square theme with one accent (off-white
+  ink on near-black), thin rules instead of boxes, and a fixed type scale. There is no light
+  theme any more.
+- Home shows the Greek banner "ΑΚΤΙΣ" in GFS Didot capitals, with tabs below it instead of a
+  side menu. Project cards fill the row width; Grid/List and sort sit beside the search.
+- The workspace has one 38 pt bar: the ΑΚΤΙΣ mark (back to Home), menus, project name,
+  canvas and fps, then Render and the engine switch on the right.
+- Panels use label/value rows, segmented controls for small choices and primary buttons
+  for the main action. All UI text is shorter: no explanatory lines, short tooltips, short
+  notes and dialogs.
+- The documented local checks (`CLAUDE.md`, `CONTRIBUTING.md`, `docs/dev/`, the PR
+  template) now include CI's `cargo doc` step, and `CLAUDE.md` §7 says to put `<…>`
+  placeholders and generics in doc comments inside backticks.
+
 ## [0.1.1] - 2026-12-02
 
 Projects and workspaces (M9): Aktis opens on a Home screen of recent projects, and each

@@ -49,10 +49,12 @@ impl Pack {
                 &format!(r#"{{"variants": {{"": {{"model": "block/{name}"}}}}}}"#),
             );
         }
-        // A model with an element inside the block (a plant-like plane at x = 8/16).
+        // A model with an element inside the block (a plant-like plane at x = 8/16), glowing
+        // at level 9 (`at_midBlock.w`, M24 task 2).
         pack.write(
             "assets/minecraft/models/block/fern.json",
             r##"{"textures": {"all": "block/fern"}, "elements": [{"from": [8,0,0], "to": [8,16,16],
+                "light_emission": 9,
                 "faces": {"east": {"texture": "#all"}, "west": {"texture": "#all"}}}]}"##,
         );
         pack.write(
@@ -171,7 +173,7 @@ fn pack_vertices_carry_ids_light_and_atlas_coordinates() {
     let mesh = mesh_world(&grid, &assets);
     let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
     let ids = BlockIdMap::parse(IDS, &Default::default());
-    let pm = build(&mesh, &grid, &atlas, &ids);
+    let pm = build(&mesh, &grid, &atlas, &ids, &Default::default());
     assert_eq!(pm.origin, IVec3::new(-2, 0, -2));
     // Same vertex counts as the mesh, pass by pass.
     for (p, m) in pm.sections.iter().zip(&mesh.sections) {
@@ -214,7 +216,11 @@ fn pack_vertices_carry_ids_light_and_atlas_coordinates() {
         // (block centre − vertex) × 64: y = (1.5 − 2) × 64 = −32; x, z = ±32.
         assert_eq!(v.mid_block_value()[1], -32.0);
         assert!([32.0, -32.0].contains(&v.mid_block_value()[0]));
-        assert_eq!(v.mid_block_value()[3], -1.0);
+        assert_eq!(
+            v.mid_block_value()[3],
+            0.0,
+            "w = emission: stone emits none"
+        );
     }
     // Stone west face: light of the block at x = 0 (block light 0, sky 1).
     let west = find(IVec3::new(1, 1, 1), -Vec3::X);
@@ -260,6 +266,13 @@ fn pack_vertices_carry_ids_light_and_atlas_coordinates() {
     // The fern's planes are inside its block: its own light (x = 7, y = 1).
     let fern = find(IVec3::new(7, 1, 1), Vec3::X);
     assert_eq!(fern[0].lightmap, [half(7.0 * 16.0), half(16.0)]);
+    for v in fern {
+        assert_eq!(
+            v.mid_block_value()[3],
+            9.0,
+            "w = the element's light emission"
+        );
+    }
     assert_eq!(
         fern[0].entity_value(),
         [-1.0, -1.0],

@@ -6,8 +6,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use crate::cpp::Defines;
-use crate::macros::{Environment, standard_macros};
-use crate::options::OptionSet;
+use crate::macros::{Environment, feature_supported, standard_macros};
+use crate::menu::OptionMenu;
+use crate::options::{OptionSet, OptionValues};
 use crate::programs::{ProgramSet, Stage};
 use crate::properties::{ShaderProperties, parse_properties};
 
@@ -44,7 +45,8 @@ pub enum PackError {
     TooLarge(PathBuf),
 }
 
-/// A shader pack loaded into memory, with its options at their defaults.
+/// A shader pack loaded into memory, with its options at their defaults or at the values
+/// given to [`Self::set_option_values`].
 #[derive(Debug, Clone)]
 pub struct ShaderPack {
     name: String,
@@ -52,7 +54,13 @@ pub struct ShaderPack {
     macros: Defines,
     dimensions: BTreeMap<String, String>,
     options: OptionSet,
+    /// Option values other than the defaults (cleaned by [`OptionSet::clean`]).
+    values: OptionValues,
+    /// Source files with option lines rewritten for `values` (path → text).
+    rewritten: BTreeMap<String, String>,
     properties: ShaderProperties,
+    /// `iris.features.required` flags Aktis doesn't support (M24 task 2).
+    missing_features: Vec<String>,
 }
 
 impl ShaderPack {
@@ -83,7 +91,10 @@ impl ShaderPack {
             macros,
             dimensions: BTreeMap::new(),
             options: OptionSet::default(),
+            values: OptionValues::new(),
+            rewritten: BTreeMap::new(),
             properties: ShaderProperties::default(),
+            missing_features: Vec::new(),
         };
         pack.dimensions = pack.read_dimensions();
         let sources: Vec<(String, String)> = pack
@@ -95,11 +106,7 @@ impl ShaderPack {
             })
             .collect();
         pack.options = OptionSet::discover(sources.iter().map(|(p, t)| (p.as_str(), t.as_str())));
-        let mut defines = pack.defines();
-        pack.properties = pack
-            .properties_text("shaders.properties")
-            .map(|t| ShaderProperties::parse(&t, &mut defines))
-            .unwrap_or_default();
+        pack.read_properties();
         log::info!(
             "shader pack {}: {} files, {} options ({} ambiguous), dimensions {:?}",
             pack.name,
@@ -126,9 +133,125 @@ impl ShaderPack {
         self.files.get(path).map(Vec::as_slice)
     }
 
-    /// A shader source file as text (UTF-8; invalid bytes are replaced).
+    /// A shader source file as text (UTF-8; invalid bytes are replaced), with its option
+    /// lines rewritten for [`Self::option_values`].
     pub fn text(&self, path: &str) -> Option<Cow<'_, str>> {
+        if let Some(t) = self.rewritten.get(path) {
+            return Some(Cow::Borrowed(t));
+        }
         self.file(path).map(String::from_utf8_lossy)
+    }
+
+    /// Sets the option values (M19 task 1): `values` is cleaned ([`OptionSet::clean`]),
+    /// every source file that declares a changed option is rewritten, and
+    /// `shaders.properties` is read again with the new macros, so program enables, custom
+    /// textures and the option menu follow. Programs compiled afterwards see the values.
+    pub fn set_option_values(&mut self, values: &OptionValues) {
+        self.values = self.options.clean(values);
+        self.rewritten.clear();
+        if !self.values.is_empty() {
+            for path in self.option_files() {
+                let Some(bytes) = self.files.get(&path) else {
+                    continue;
+                };
+                let text = String::from_utf8_lossy(bytes);
+                if let Some(new) = self.options.rewrite(&text, &self.values) {
+                    self.rewritten.insert(path, new);
+                }
+            }
+        }
+        self.read_properties();
+        log::info!(
+            "shader pack {}: {} options changed, {} files rewritten",
+            self.name,
+            self.values.len(),
+            self.rewritten.len()
+        );
+    }
+
+    /// [`Self::set_option_values`] on an owned pack.
+    pub fn with_option_values(mut self, values: &OptionValues) -> Self {
+        self.set_option_values(values);
+        self
+    }
+
+    /// The option values in use that differ from the defaults.
+    pub fn option_values(&self) -> &OptionValues {
+        &self.values
+    }
+
+    /// The pack's option menu: screens, sliders, profiles and labels from
+    /// `shaders.properties` and `lang/en_us.lang` (M19 task 1).
+    pub fn menu(&self) -> OptionMenu {
+        self.menu_for("en_us")
+    }
+
+    /// The option menu labelled in Minecraft language `code` (`zh_cn`, M23 task 5): labels
+    /// from `lang/<code>.lang`, and from `lang/en_us.lang` where it has none.
+    pub fn menu_for(&self, code: &str) -> OptionMenu {
+        let read = |code: &str| {
+            let name = format!("lang/{code}.lang");
+            self.files
+                .keys()
+                .find(|p| p.eq_ignore_ascii_case(&name))
+                .and_then(|p| self.text(p))
+                .map(Cow::into_owned)
+        };
+        let english = read("en_us");
+        let local = (!code.eq_ignore_ascii_case("en_us"))
+            .then(|| read(code))
+            .flatten();
+        // Later lines win, so the language's labels go after the English ones.
+        let lang = match (english, local) {
+            (Some(en), Some(local)) => Some(format!("{en}\n{local}")),
+            (en, local) => local.or(en),
+        };
+        OptionMenu::build(&self.properties, &self.options, lang.as_deref())
+    }
+
+    /// Reads `shaders.properties` with the current macros. The Iris feature flags it lists
+    /// (M24 task 2) that Aktis supports become `IRIS_FEATURE_<NAME>` macros, and the file
+    /// is read again with them, as Iris does, so lines such as
+    /// `#if defined IRIS_FEATURE_CUSTOM_IMAGES` see them.
+    fn read_properties(&mut self) {
+        self.macros.retain(|k, _| !k.starts_with("IRIS_FEATURE_"));
+        let read = |pack: &Self| {
+            let mut defines = pack.defines();
+            pack.properties_text("shaders.properties")
+                .map(|t| ShaderProperties::parse(&t, &mut defines))
+                .unwrap_or_default()
+        };
+        self.properties = read(self);
+        let required = self.properties.feature_flags(true);
+        let optional = self.properties.feature_flags(false);
+        self.missing_features = required
+            .iter()
+            .filter(|f| !feature_supported(f))
+            .cloned()
+            .collect();
+        let mut defined = Vec::new();
+        for flag in required.iter().chain(&optional) {
+            if feature_supported(flag) {
+                self.macros
+                    .insert(format!("IRIS_FEATURE_{flag}"), String::new());
+                defined.push(flag.as_str());
+            } else if !required.contains(flag) {
+                log::info!(
+                    "shader pack {}: optional feature {flag} isn't supported",
+                    self.name
+                );
+            }
+        }
+        if !defined.is_empty() {
+            log::info!("shader pack {}: features {}", self.name, defined.join(" "));
+            self.properties = read(self);
+        }
+    }
+
+    /// The `iris.features.required` flags Aktis doesn't support (M24 task 2); building a
+    /// renderer for the pack fails while any are listed.
+    pub fn missing_features(&self) -> &[String] {
+        &self.missing_features
     }
 
     /// A properties file as text (ISO-8859-1, as Java reads them).
@@ -142,11 +265,11 @@ impl ShaderPack {
         &self.macros
     }
 
-    /// The standard macros plus the options at their defaults: what properties files are
-    /// preprocessed with and what program enable expressions see.
+    /// The standard macros plus the options at their current values: what properties files
+    /// are preprocessed with and what program enable expressions see.
     pub fn defines(&self) -> Defines {
         let mut d = self.macros.clone();
-        d.extend(self.options.defines());
+        d.extend(self.options.defines_with(&self.values));
         d
     }
 
@@ -168,6 +291,14 @@ impl ShaderPack {
             .unwrap_or_default()
     }
 
+    /// `entity.properties` (preprocessed with [`Self::defines`]): the `entityId` values
+    /// (M19 task 5). Empty if the pack has none (every entity is then −1).
+    pub fn entity_ids(&self) -> crate::block_ids::EntityIdMap {
+        self.properties_text("entity.properties")
+            .map(|t| crate::block_ids::EntityIdMap::parse(&t, &self.defines()))
+            .unwrap_or_default()
+    }
+
     /// Dimension id (`"minecraft:overworld"`, `"*"` for any) → folder (`"world0"`).
     pub fn dimensions(&self) -> &BTreeMap<String, String> {
         &self.dimensions
@@ -183,7 +314,7 @@ impl ShaderPack {
     }
 
     /// The programs used for `dimension` (`"minecraft:overworld"`), with
-    /// `program.*.enabled` applied at the default option values.
+    /// `program.*.enabled` applied at the current option values.
     pub fn programs(&self, dimension: &str) -> ProgramSet {
         let folder = self.dimension_folder(dimension).to_string();
         let defines = self.defines();
@@ -481,6 +612,25 @@ mod tests {
         assert_eq!(names, ["alpha.ZIP", "Beta", "nested"]);
         assert!(find_packs(&dir.join("missing")).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn menu_labels_follow_the_language_with_english_behind() {
+        let files: BTreeMap<String, Vec<u8>> = [
+            ("lang/en_us.lang", "option.A=Shadows\noption.B=Water\n"),
+            ("lang/zh_CN.lang", "option.A=阴影\n"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
+        .collect();
+        let pack = ShaderPack::from_files("t".into(), files, &Environment::default());
+        let zh = pack.menu_for("zh_cn");
+        assert_eq!(zh.lang.option("A"), "阴影");
+        assert_eq!(zh.lang.option("B"), "Water");
+        assert_eq!(zh.lang.option("C"), "C");
+        assert_eq!(pack.menu().lang.option("A"), "Shadows");
+        // A language the pack has no file for: English.
+        assert_eq!(pack.menu_for("de_de").lang.option("A"), "Shadows");
     }
 
     #[test]

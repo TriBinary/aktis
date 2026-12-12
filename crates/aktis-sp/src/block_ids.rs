@@ -7,6 +7,10 @@
 //! not named match anything; `value` may list alternatives with commas. When several
 //! entries match a state, the first in the file wins. Blocks matching nothing get −1.
 //! Tag entries (`%tag`) aren't supported yet (Aktis doesn't define `IRIS_TAG_SUPPORT`).
+//!
+//! `entity.properties` ([`EntityIdMap`], M19 task 5): `entity.<id>=<type> <type> …`, a type
+//! being `name` or `namespace:name`; first match wins, unlisted types get −1. Packs read it
+//! as the `entityId` uniform.
 
 use aktis_world::BlockState;
 
@@ -110,6 +114,59 @@ impl BlockIdMap {
     }
 }
 
+/// The entity-id map of a pack (`entity.properties`, M19 task 5).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntityIdMap {
+    /// (id, namespaced entity type), in file order.
+    entries: Vec<(i32, String)>,
+}
+
+impl EntityIdMap {
+    /// Preprocesses `text` with `defines` and reads its `entity.<id>` lines.
+    pub fn parse(text: &str, defines: &Defines) -> Self {
+        let mut defines = defines.clone();
+        let joined = join_continued_blank_lines(text);
+        let pre = cpp::preprocess(&joined, &mut defines);
+        let mut map = EntityIdMap::default();
+        for (key, value) in parse_properties(&pre) {
+            let Some(id) = key.strip_prefix("entity.") else {
+                continue;
+            };
+            let Ok(id) = id.trim().parse::<i32>() else {
+                log::warn!("entity.properties: bad key {key}");
+                continue;
+            };
+            for part in value.split_whitespace() {
+                let name = if part.contains(':') {
+                    part.to_string()
+                } else {
+                    format!("minecraft:{part}")
+                };
+                map.entries.push((id, name));
+            }
+        }
+        map
+    }
+
+    /// Number of entries.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether there are no entries.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The id of an entity type (`minecraft:pig`): the first matching entry's, else −1.
+    pub fn id(&self, entity_type: &str) -> i32 {
+        self.entries
+            .iter()
+            .find(|(_, n)| n == entity_type)
+            .map_or(-1, |(id, _)| *id)
+    }
+}
+
 fn join_continued_blank_lines(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut lines = text.lines().peekable();
@@ -191,6 +248,26 @@ block.5=modded:thing:power=3
         );
         let modded = BlockState::new("modded:thing").with("power", "3");
         assert_eq!(map.id(&modded), 5);
+    }
+
+    #[test]
+    fn entity_ids_follow_file_order() {
+        let text = "entity.100=armor_stand minecraft:player\n\
+                    #if MC_VERSION >= 11300\n\
+                    entity.101=item_frame glow_item_frame mymod:golem player\n\
+                    #else\n\
+                    entity.102=painting\n\
+                    #endif\n\
+                    entity.x=pig\n";
+        let map = EntityIdMap::parse(text, &defines());
+        assert_eq!(map.len(), 6);
+        assert_eq!(map.id("minecraft:armor_stand"), 100);
+        assert_eq!(map.id("minecraft:player"), 100, "first match wins");
+        assert_eq!(map.id("minecraft:glow_item_frame"), 101);
+        assert_eq!(map.id("mymod:golem"), 101);
+        assert_eq!(map.id("minecraft:painting"), -1, "inactive branch");
+        assert_eq!(map.id("minecraft:pig"), -1, "bad key");
+        assert_eq!(map.id(""), -1);
     }
 
     #[test]

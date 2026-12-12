@@ -68,7 +68,7 @@ fn builds_pack_geometry_for_a_real_world() {
     };
 
     let t = Instant::now();
-    let pm = build(&mesh, &grid, &atlas, &ids);
+    let pm = build(&mesh, &grid, &atlas, &ids, &Default::default());
     let t_build = t.elapsed();
     let verts = pm.vertex_count();
     assert_eq!(verts, mesh.stats.quads * 4);

@@ -1,5 +1,5 @@
 //! Opt-in test against a real save. Set `AKTIS_TEST_WORLD` to a save folder. Loads a radius-4
-//! chunk area (9×9 chunks) around spawn, blocks and entities. Skips otherwise.
+//! chunk area (9×9 chunks) around spawn: blocks, biomes and entities. Skips otherwise.
 
 use aktis_world::{AIR, Dimension, Selection, World};
 
@@ -15,6 +15,7 @@ fn loads_real_world_around_spawn() {
         "{} ({:?}, data version {:?}), spawn {:?}",
         info.name, info.version_name, info.data_version, info.spawn
     );
+    eprintln!("player {:?}", world.player().expect("read player"));
     let spawn = info.spawn.unwrap_or_default();
     let sel = Selection::around(spawn, 4, -64, 319);
 
@@ -44,6 +45,36 @@ fn loads_real_world_around_spawn() {
         .map(|(_, s)| s.to_string());
     eprintln!("example state with properties: {example:?}");
     assert!(example.is_some());
+
+    // Biomes (M10 task 1): every column's top block has one; list them by frequency.
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    let mut missing = 0;
+    for x in sel.min.x..=sel.max.x {
+        for z in sel.min.z..=sel.max.z {
+            let Some(y) = (sel.min.y..=sel.max.y)
+                .rev()
+                .find(|&y| grid.get(glam::IVec3::new(x, y, z)) != AIR)
+            else {
+                continue;
+            };
+            match grid.biome(glam::IVec3::new(x, y, z)) {
+                Some(b) => {
+                    *counts
+                        .entry(grid.biome_map().biomes().name(b).to_owned())
+                        .or_default() += 1
+                }
+                None => missing += 1,
+            }
+        }
+    }
+    let mut by_count: Vec<_> = counts.into_iter().collect();
+    by_count.sort_by_key(|a| std::cmp::Reverse(a.1));
+    eprintln!(
+        "surface biomes: {by_count:?}; {} biome sections, {missing} tops without",
+        grid.biome_map().section_count()
+    );
+    assert_eq!(missing, 0, "every loaded section has biomes");
+    assert!(!by_count.is_empty());
 
     // Saved light (M5 task 4).
     let (block_arrays, sky_arrays) = grid.light_data().array_count();
@@ -135,6 +166,13 @@ fn loads_real_world_around_spawn() {
         }
     }
     eprintln!("block light at glowing blocks (level → count): {glow:?}");
+
+    // Block entities kept in the selection (M16).
+    let mut by_kind = std::collections::BTreeMap::<&str, usize>::new();
+    for e in grid.block_entities() {
+        *by_kind.entry(e.id.as_str()).or_default() += 1;
+    }
+    eprintln!("block entities kept by id: {by_kind:?}");
 
     // Entities in the same area: none of the chunks may fail; print what was found.
     let (entities, estats) = world

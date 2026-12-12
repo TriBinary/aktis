@@ -60,6 +60,50 @@ pub fn texture_from_texels(
     Tex { texture, view }
 }
 
+/// Creates a 1D, 2D or 3D texture from tightly packed texels (`bpp` bytes each), one mip.
+pub fn texture_with(
+    gpu: &GpuContext,
+    label: &str,
+    format: wgpu::TextureFormat,
+    dimension: wgpu::TextureDimension,
+    size: [u32; 3],
+    texels: &[u8],
+    bpp: usize,
+) -> Tex {
+    let extent = wgpu::Extent3d {
+        width: size[0],
+        height: size[1],
+        depth_or_array_layers: size[2],
+    };
+    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension,
+        format,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    gpu.queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        texels,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(bpp as u32 * size[0]),
+            rows_per_image: Some(size[1]),
+        },
+        extent,
+    );
+    let view = texture.create_view(&Default::default());
+    Tex { texture, view }
+}
+
 /// The game's lightmap for a clear day, 16 × 16 (x = block light, y = sky light): what
 /// `lightmap` samples at `(lmcoord · 256 − 8) / 16`. Block light is warm, sky light white,
 /// both on the game's brightness curve (level / (4 − 3 · level) with gamma).
@@ -129,10 +173,16 @@ pub struct Resources {
     pub black: Tex,
     /// The sun texture, once given.
     pub sun: Option<Tex>,
-    /// The moon texture, once given.
+    /// The moon's phases as a 4 × 2 grid ([`crate::sky::moon_grid`]), once given.
     pub moon: Option<Tex>,
-    /// The full moon's rectangle in `moon`.
-    pub moon_uv: [glam::Vec2; 2],
+    /// The cloud texture (white, the cloud map as alpha), once given (M19 task 5b).
+    pub clouds: Option<Tex>,
+    /// The cloud map it was made from (meshed for `gbuffers_clouds`).
+    pub cloud_map: Option<std::sync::Arc<aktis_assets::CloudMap>>,
+    /// The rain and snow textures, once given (M19 task 5c).
+    pub rain: Option<Tex>,
+    /// The snow texture.
+    pub snow: Option<Tex>,
     /// Linear filtering, clamped (colour buffers, lightmap).
     pub linear_clamp: wgpu::Sampler,
     /// Nearest, clamped (depth, unfilterable formats).
@@ -181,7 +231,10 @@ impl Resources {
             white: one("white", rgba, [255; 4]),
             sun: None,
             moon: None,
-            moon_uv: [glam::Vec2::ZERO, glam::Vec2::ONE],
+            clouds: None,
+            cloud_map: None,
+            rain: None,
+            snow: None,
             black: one("black", rgba, [0; 4]),
             linear_clamp: sampler(
                 "linear clamp",
@@ -229,7 +282,18 @@ impl Resources {
         };
         self.sun = t.sun.as_ref().map(|i| tex("sun", i));
         self.moon = t.moon.as_ref().map(|i| tex("moon", i));
-        self.moon_uv = t.moon_uv;
+        self.rain = t.rain.as_ref().map(|i| tex("rain", i));
+        self.snow = t.snow.as_ref().map(|i| tex("snow", i));
+        self.cloud_map = t.clouds.clone();
+        self.clouds = t.clouds.as_ref().map(|m| {
+            texture_from_texels(
+                gpu,
+                "clouds",
+                wgpu::TextureFormat::Rgba8Unorm,
+                m.size,
+                &crate::clouds::cloud_texels(m),
+            )
+        });
     }
 
     /// Takes a world's atlas.

@@ -30,6 +30,7 @@ use aktis_pt::accel::QuadGrid;
 use aktis_pt::{PathTracer, PtView};
 use aktis_render::mesh::{MeshAssets, mesh_entities, mesh_world};
 use aktis_render::preview::PreviewRenderer;
+use aktis_render::tonemap::Look;
 use aktis_render::{FrameInput, GpuContext, RenderEngine, readback};
 use aktis_scene::{Camera, Scene};
 use aktis_world::{Dimension, Selection, World};
@@ -93,8 +94,9 @@ fn albedo_view_matches_preview_on_real_world() {
             detail_radius: radius,
             far_radius,
         };
+        let (states, biomes) = grid.tables_mut();
         world
-            .load_far(Dimension::Overworld, &area, grid.states_mut(), |_, _| {})
+            .load_far(Dimension::Overworld, &area, states, biomes, |_, _| {})
             .unwrap()
             .0
     });
@@ -125,10 +127,23 @@ fn albedo_view_matches_preview_on_real_world() {
     let quad_grid = QuadGrid::build(&mesh);
     let far_parts = far.as_ref().map(|far| {
         let palette = aktis_render::lod::LodPalette::build_for(&assets, grid.states());
-        (
-            aktis_render::lod::mesh_far(far, &palette),
-            aktis_pt::far::FarField::build(far, &palette, mesh.origin, aktis_render::mesh::WATER),
-        )
+        let field =
+            aktis_pt::far::FarField::build(far, &palette, mesh.origin, aktis_render::mesh::WATER);
+        // Far lights (M22 task 6): glowing far columns by their light level, as the engine
+        // makes them without material overrides.
+        let t = std::time::Instant::now();
+        let emitters = field.lights.emitters(|_, level| f32::from(level) / 15.0);
+        let set = aktis_pt::lights::LightSet::build_with_far(Vec::new(), emitters, Some(8));
+        eprintln!(
+            "far lights: {} of {} columns glow, light set {:.0} ms, far grid {:?} cells; \
+             light source {:.1} MiB",
+            set.far_len(),
+            field.lights.tops.len(),
+            t.elapsed().as_secs_f64() * 1e3,
+            set.far_grid().map(|g| g.dims),
+            field.lights.bytes() as f64 / 1048576.0
+        );
+        (aktis_render::lod::mesh_far(far, &palette), field)
     });
 
     // The app's overview camera.
@@ -156,6 +171,7 @@ fn albedo_view_matches_preview_on_real_world() {
         scene: &scene,
         resolution: SIZE,
         clock: aktis_render::FrameClock::STILL,
+        shutter: &[],
     };
 
     let mut preview = PreviewRenderer::new(&gpu);
@@ -234,6 +250,7 @@ fn albedo_view_matches_preview_on_real_world() {
         scene: &path_scene,
         resolution: SIZE,
         clock: aktis_render::FrameClock::STILL,
+        shutter: &[],
     };
     pt.settings.view = PtView::Path;
     let has_maps = pt.has_pbr_maps();
@@ -275,7 +292,7 @@ fn albedo_view_matches_preview_on_real_world() {
     if pt.light_count() > 0 {
         pt.settings.max_bounces = 5;
         pt.settings.pbr = true;
-        pt.settings.light_sampling = false;
+        pt.settings.light_mode = aktis_pt::LightMode::None;
         pt.reset();
         pt.render(&gpu, &input).unwrap();
         gpu.device
@@ -292,7 +309,7 @@ fn albedo_view_matches_preview_on_real_world() {
             "path view, 5 bounces, light sampling off: {:.2} ms/spp",
             t.elapsed().as_secs_f64() * 1e3 / 16.0
         );
-        pt.settings.light_sampling = true;
+        pt.settings.light_mode = aktis_pt::LightMode::One;
     }
     if aktis_pt::denoise::AVAILABLE {
         // A typical "quick look": 64 spp at 5 bounces, then readback + OIDN (CPU).
@@ -323,7 +340,7 @@ fn albedo_view_matches_preview_on_real_world() {
                 &Path::new(&dir).join("pt_real_64spp.png"),
             )
             .unwrap();
-            pt.show_denoised(&gpu, &denoised, path_scene.camera.exposure)
+            pt.show_denoised(&gpu, &denoised, Look::of(&path_scene))
                 .unwrap();
             aktis_render::export::save_png(
                 &gpu,

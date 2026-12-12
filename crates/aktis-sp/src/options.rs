@@ -15,6 +15,10 @@
 //! `#ifndef NAME` (`#if defined NAME` doesn't count, as in OptiFine). Iris checks this per
 //! program after includes; Aktis checks across all scanned files. An option declared twice
 //! with different types or defaults is ambiguous and dropped.
+//!
+//! Values other than the defaults ([`OptionValues`], M19 task 1) are applied as OptiFine and
+//! Iris do: by rewriting the declaring lines ([`OptionSet::rewrite`]) before the programs are
+//! preprocessed, and as macros for the properties files ([`OptionSet::defines_with`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -60,6 +64,10 @@ pub struct ValueOption {
     /// File it was first found in.
     pub file: String,
 }
+
+/// Option values that differ from the pack's defaults: name → value text (`"true"` /
+/// `"false"` for on/off options, as in Iris's `shaderpacks/<pack>.txt`).
+pub type OptionValues = BTreeMap<String, String>;
 
 /// All options of a pack.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -195,15 +203,207 @@ impl OptionSet {
     /// preprocessor: booleans that are on → `NAME` (empty value), value options →
     /// `NAME value`.
     pub fn defines(&self) -> Defines {
+        self.defines_with(&OptionValues::new())
+    }
+
+    /// Like [`Self::defines`], with `values` in place of the defaults (invalid ones ignored).
+    pub fn defines_with(&self, values: &OptionValues) -> Defines {
         let mut d = Defines::new();
-        for b in self.booleans.values().filter(|b| b.default) {
-            d.insert(b.name.clone(), String::new());
+        for b in self.booleans.values() {
+            if self.bool_value(&b.name, values).unwrap_or(b.default) {
+                d.insert(b.name.clone(), String::new());
+            }
         }
         for v in self.values.values() {
-            d.insert(v.name.clone(), v.default.clone());
+            d.insert(
+                v.name.clone(),
+                self.text_value(&v.name, values).unwrap_or_default(),
+            );
         }
         d
     }
+
+    /// Whether `name` is an option of the pack.
+    pub fn contains(&self, name: &str) -> bool {
+        self.booleans.contains_key(name) || self.values.contains_key(name)
+    }
+
+    /// An option's value as shipped (`"true"` / `"false"` for on/off options).
+    pub fn default_value(&self, name: &str) -> Option<String> {
+        if let Some(b) = self.booleans.get(name) {
+            return Some(b.default.to_string());
+        }
+        self.values.get(name).map(|v| v.default.clone())
+    }
+
+    /// An option's value under `values`: its entry there when valid, else the default.
+    pub fn value(&self, name: &str, values: &OptionValues) -> Option<String> {
+        if self.booleans.contains_key(name) {
+            return self.bool_value(name, values).map(|b| b.to_string());
+        }
+        self.text_value(name, values)
+    }
+
+    /// An on/off option's value under `values`.
+    pub fn bool_value(&self, name: &str, values: &OptionValues) -> Option<bool> {
+        let b = self.booleans.get(name)?;
+        Some(
+            values
+                .get(name)
+                .and_then(|v| parse_bool(v))
+                .unwrap_or(b.default),
+        )
+    }
+
+    fn text_value(&self, name: &str, values: &OptionValues) -> Option<String> {
+        let v = self.values.get(name)?;
+        Some(
+            values
+                .get(name)
+                .filter(|x| v.allowed.contains(x))
+                .unwrap_or(&v.default)
+                .clone(),
+        )
+    }
+
+    /// `values` reduced to what changes something: known options with a valid value that
+    /// differs from the default (`"true"`/`"false"` written as such). Others are dropped,
+    /// unknown names and invalid values with a log line.
+    pub fn clean(&self, values: &OptionValues) -> OptionValues {
+        let mut out = OptionValues::new();
+        for (name, value) in values {
+            if let Some(b) = self.booleans.get(name) {
+                match parse_bool(value) {
+                    Some(on) if on != b.default => {
+                        out.insert(name.clone(), on.to_string());
+                    }
+                    Some(_) => {}
+                    None => log::warn!("shader pack option {name}: {value:?} isn't on or off"),
+                }
+            } else if let Some(v) = self.values.get(name) {
+                if !v.allowed.contains(value) {
+                    log::warn!("shader pack option {name}: {value:?} isn't one of its values");
+                } else if *value != v.default {
+                    out.insert(name.clone(), value.clone());
+                }
+            } else {
+                log::debug!("shader pack option {name} doesn't exist; dropped");
+            }
+        }
+        out
+    }
+
+    /// `text` (a source file) with each line that declares an option rewritten to its value
+    /// under `values`, as OptiFine and Iris edit a pack's sources: an on/off `#define` gains
+    /// or loses its leading `//`, a value `#define` or `const` gets the new value in place.
+    /// `None` when no line changes.
+    pub fn rewrite(&self, text: &str, values: &OptionValues) -> Option<String> {
+        if values.is_empty() {
+            return None;
+        }
+        let mut changed = false;
+        let mut out = String::with_capacity(text.len() + 64);
+        for (i, line) in text.split('\n').enumerate() {
+            if i > 0 {
+                out.push('\n');
+            }
+            match self.rewrite_line(line, values) {
+                Some(new) => {
+                    changed = true;
+                    out.push_str(&new);
+                }
+                None => out.push_str(line),
+            }
+        }
+        changed.then_some(out)
+    }
+
+    /// One line rewritten, or `None` when it declares no option or already has its value.
+    fn rewrite_line(&self, line: &str, values: &OptionValues) -> Option<String> {
+        let mut found = Vec::new();
+        parse_line(
+            "",
+            line.trim_end_matches('\r'),
+            &mut found,
+            &mut BTreeSet::new(),
+        );
+        match found.pop()? {
+            Found::Bool(b) => {
+                let want = self.bool_value(&b.name, values)?;
+                let known = &self.booleans[&b.name];
+                if known.kind != b.kind || want == b.default {
+                    return None;
+                }
+                let indent = &line[..line.len() - line.trim_start().len()];
+                match b.kind {
+                    OptionKind::Define => {
+                        let body = line.trim_start().trim_start_matches('/').trim_start();
+                        Some(if want {
+                            format!("{indent}{body}")
+                        } else {
+                            format!("{indent}//{body}")
+                        })
+                    }
+                    OptionKind::Const => {
+                        replace_value(line, &b.name, b.kind, if want { "true" } else { "false" })
+                    }
+                }
+            }
+            Found::Value(v) => {
+                let known = self.values.get(&v.name)?;
+                let want = self.text_value(&v.name, values)?;
+                if known.kind != v.kind || want == v.default {
+                    return None;
+                }
+                replace_value(line, &v.name, v.kind, &want)
+            }
+        }
+    }
+}
+
+/// `"true"`/`"false"` (also `on`/`off`, `1`/`0`, any case).
+fn parse_bool(text: &str) -> Option<bool> {
+    match text.trim().to_ascii_lowercase().as_str() {
+        "true" | "on" | "1" => Some(true),
+        "false" | "off" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// `line` with the value token of its option declaration replaced: the word after
+/// `#define NAME`, or after `=` in a `const` line.
+fn replace_value(line: &str, name: &str, kind: OptionKind, value: &str) -> Option<String> {
+    let start = match kind {
+        OptionKind::Define => {
+            let at = line.find("#define")? + "#define".len();
+            let rest = &line[at..];
+            let name_at = at + rest.find(name)? + name.len();
+            name_at + (line[name_at..].len() - line[name_at..].trim_start().len())
+        }
+        OptionKind::Const => {
+            let at = line.find('=')? + 1;
+            at + (line[at..].len() - line[at..].trim_start().len())
+        }
+    };
+    let token = line[start..]
+        .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '+')))
+        .unwrap_or(line.len() - start);
+    if token == 0 {
+        return None;
+    }
+    Some(format!(
+        "{}{value}{}",
+        &line[..start],
+        &line[start + token..]
+    ))
+}
+
+/// Option values from Iris's (and OptiFine's) `shaderpacks/<pack>.txt`: `NAME=value` lines.
+pub fn parse_iris_options(text: &str) -> OptionValues {
+    crate::properties::parse_properties(text)
+        .into_iter()
+        .map(|(k, v)| (k, v.trim().to_string()))
+        .collect()
 }
 
 /// A small cursor over one trimmed line.
@@ -510,6 +710,107 @@ const vec3 alsoNot = vec3(1.0); // [1]
             d.get("shadowMapResolution").map(String::as_str),
             Some("2048")
         );
+    }
+
+    fn values(pairs: &[(&str, &str)]) -> OptionValues {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn values_are_checked_and_cleaned() {
+        let set = OptionSet::discover([("lib/settings.glsl", SETTINGS), ("world0/x.fsh", PROGRAM)]);
+        let v = values(&[
+            ("SHADOW", "false"),
+            ("TAA", "false"),
+            ("SHADOW_QUALITY", "3"),
+            ("MODE", "MODE_C"),
+            ("shadowMapResolution", "2048"),
+            ("NOT_AN_OPTION", "1"),
+            ("FXAA", "maybe"),
+        ]);
+        let clean = set.clean(&v);
+        assert_eq!(
+            clean,
+            values(&[("SHADOW", "false"), ("SHADOW_QUALITY", "3")])
+        );
+        assert_eq!(
+            set.value("MODE", &v).as_deref(),
+            Some("MODE_A"),
+            "invalid → default"
+        );
+        assert_eq!(set.value("SHADOW", &v).as_deref(), Some("false"));
+        assert_eq!(
+            set.value("TAA", &values(&[("TAA", "on")])).as_deref(),
+            Some("true")
+        );
+        let d = set.defines_with(&v);
+        assert!(!d.contains_key("SHADOW"));
+        assert_eq!(d.get("SHADOW_QUALITY").map(String::as_str), Some("3"));
+        assert_eq!(set.default_value("SHADOW").as_deref(), Some("true"));
+    }
+
+    #[test]
+    fn rewrites_declaring_lines() {
+        let set = OptionSet::discover([("lib/settings.glsl", SETTINGS), ("world0/x.fsh", PROGRAM)]);
+        let v = values(&[
+            ("SHADOW", "false"),
+            ("TAA", "true"),
+            ("FXAA", "true"),
+            ("INDENTED", "false"),
+            ("SHADOW_QUALITY", "3"),
+            ("MODE", "MODE_B"),
+            ("shadowMapResolution", "4096"),
+            ("sunPathRotation", "0.0"),
+            ("shadowHardwareFiltering", "false"),
+            ("NO_LIST", "9"),
+        ]);
+        let out = set.rewrite(SETTINGS, &v).expect("changed");
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines[0], "//#define SHADOW // Enables shadows");
+        assert_eq!(lines[1], "#define TAA // Temporal AA");
+        assert_eq!(lines[2], "#define FXAA");
+        assert_eq!(
+            lines[4],
+            "#define SHADOW_QUALITY 3 // Shadow quality [1 2 3]"
+        );
+        assert_eq!(lines[5], "#define MODE MODE_B //[MODE_A MODE_B]");
+        assert_eq!(
+            lines[6], "#define NO_LIST 4 // just a constant",
+            "not an option"
+        );
+        assert_eq!(
+            lines[9],
+            "const int shadowMapResolution = 4096; // Resolution [1024 2048 4096]"
+        );
+        assert_eq!(
+            lines[10],
+            "const float sunPathRotation = 0.0; //[-40.0 0.0 40.0]"
+        );
+        assert_eq!(lines[11], "const bool shadowHardwareFiltering = false;");
+        assert_eq!(lines[14], "    //#define INDENTED // indented boolean");
+        assert_eq!(lines[15], "//#define SHADOW // duplicate, same default");
+        assert_eq!(set.rewrite(SETTINGS, &OptionValues::new()), None);
+        assert_eq!(set.rewrite(PROGRAM, &v), None, "no declarations");
+        // Defaults asked for explicitly change nothing.
+        assert_eq!(set.rewrite(SETTINGS, &values(&[("SHADOW", "true")])), None);
+    }
+
+    #[test]
+    fn rewriting_keeps_crlf_line_ends() {
+        let set = OptionSet::discover([("a.glsl", "#define A // x\r\n#ifdef A\r\n#endif\r\n")]);
+        let out = set
+            .rewrite("#define A // x\r\n#ifdef A\r\n", &values(&[("A", "false")]))
+            .unwrap();
+        assert_eq!(out, "//#define A // x\r\n#ifdef A\r\n");
+    }
+
+    #[test]
+    fn reads_iris_option_files() {
+        let v = parse_iris_options("# comment\nSHADOW=false\nSHADOW_QUALITY = 3\n");
+        assert_eq!(v, values(&[("SHADOW", "false"), ("SHADOW_QUALITY", "3")]));
     }
 
     #[test]

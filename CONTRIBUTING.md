@@ -10,6 +10,7 @@ Thanks for helping! The short version:
    cargo fmt --all
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
+   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
    ```
 4. Use [Conventional Commits](https://www.conventionalcommits.org/), e.g.
    `feat(pt): add next event estimation for the sun`.

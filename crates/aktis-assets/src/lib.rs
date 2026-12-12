@@ -7,9 +7,21 @@
 //! - Resolve blockstates → block models → baked quads with texture references.
 //! - Resolve item definitions → item models (extruded sprites) with display transforms.
 //! - Read painting variants from the jar's data registry.
+//! - Biome colours: colormaps and the biome files of the jar and a save's datapacks.
 //! - Load PBR maps following the LabPBR convention (`_n` normal, `_s` specular).
+//! - Read the moon's phase textures and the cloud map for the sky.
+//! - Read block tags from the jar and a save's datapacks (material overrides).
+//! - Fonts, dye colours and banner patterns for block entities (sign text, banners).
 
+mod animation;
+mod banner;
+mod biome;
 mod blockstate;
+mod celestial;
+mod components;
+mod dye;
+mod equipment;
+mod font;
 pub mod install;
 mod item;
 mod location;
@@ -17,17 +29,30 @@ mod model;
 mod pack;
 mod painting;
 mod pbr;
+mod skin;
 mod source;
+mod tags;
 mod texture;
 
+pub use animation::{FrameState, TICKS_PER_SECOND, TextureAnimations, TextureMap, tick_at};
+pub use banner::{
+    BANNER_BASE, BASE_PATTERN, banner_base, banner_pattern_texture, compose_banner,
+    shield_pattern_texture,
+};
+pub use biome::{BiomeColors, BiomeInfo, BiomeTints, Colormap, DEFAULT_WATER, GrassModifier, Rgb};
 pub use blockstate::{
     BlockStateDef, Condition, ModelRef, MultipartCase, PropTest, Properties, Selected,
     WeightedModels, position_seed,
 };
+pub use celestial::{CLOUDS_TEXTURE, CloudMap, MOON_PHASE_FILES, MoonPhases};
+pub use components::{CustomModelData, ItemComponents};
+pub use dye::DyeColor;
+pub use equipment::{ArmorSlot, EquipmentAsset, EquipmentLayer, armor_asset};
+pub use font::{Font, Glyph, GlyphBitmap};
 pub use install::{GameInstance, LauncherKind, PackEntry, SaveEntry};
 pub use item::{
     DisplayContext, DisplayTransforms, ItemDefinition, ItemModel, ItemModelRef, ItemSelection,
-    ItemTint, ItemTransform,
+    ItemTint, ItemTransform, SpecialModel, SpecialRef, TintSource,
 };
 pub use location::{ResourceLocation, ResourceLocationError};
 pub use model::{
@@ -40,10 +65,16 @@ pub use pbr::{
     DEFAULT_NORMAL, DEFAULT_SPECULAR, LabPbrNormal, LabPbrSpecular, Metal, Reflectance,
     decode_normal, decode_specular,
 };
-pub use source::{AssetSource, AssetStack, PackMeta, PackWarning, PackWarningKind};
+pub use skin::{
+    DEFAULT_SKINS, SKIN_HOST, SkinOwner, SkinTexture, Skins, decode_skin, decode_textures,
+    default_skin, skin_is_slim,
+};
+pub use source::{AssetSource, AssetStack, Overlay, PackMeta, PackWarning, PackWarningKind};
+pub use tags::BlockTags;
 pub use texture::{
     AlphaKind, DEFAULT_MAX_TEXTURE_SIZE, MAX_TEXTURE_SIZE_CAP, MIN_TEXTURE_SIZE_CAP, MISSING_LAYER,
-    TextureArray, clamp_texture_size_cap, referenced_textures, texture_array_bytes,
+    PackedImage, RgbaImage, TextureArray, clamp_texture_size_cap, read_image, referenced_textures,
+    texture_array_bytes,
 };
 
 /// Errors produced while loading assets.

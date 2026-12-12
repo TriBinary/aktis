@@ -87,3 +87,10 @@ colour = albedo, Henyey–Greenstein phase function (g 0.6 by default). Shared m
   slow), delta tracking for arbitrary density fields (not needed for an analytic profile),
   fog only as a post effect (no shafts, no scattering).
 
+
+## Addendum: M13 (2026-12-03)
+
+Decision 2's flat surface and decision 3's 8-block constant are extended by
+[ADR 0027](0027-water-waves-and-medium.md): waves tilt the normal of horizontal water faces,
+clarity and colour are scene settings, murk adds scattering inside water, and a water plane
+can reach the horizon. Still water with clarity 8 and the biome colour is unchanged.

@@ -8,6 +8,8 @@
 //! Loading a pack (M5 task 2): [`ShaderPack::open`] reads a `.zip` or folder, maps
 //! dimensions to folders, discovers [`options`], preprocesses and parses
 //! [`properties`], and lists each dimension's [`programs`] with their fallbacks.
+//! [`ShaderPack::set_option_values`] applies option values and [`ShaderPack::menu`] gives
+//! the option [`menu`] (M19 task 1).
 //!
 //! Compiling (M5 task 3): [`ProgramCompiler::compile`] turns a program into validated naga
 //! modules plus the [`compile::ProgramLayout`] its stages share (see [`compile`]).
@@ -28,11 +30,13 @@
 
 pub mod atlas;
 pub mod block_ids;
+pub mod clouds;
 pub mod compile;
 mod cpp;
 pub mod engine;
 pub mod geometry;
 pub mod macros;
+pub mod menu;
 pub mod options;
 pub mod pack;
 pub mod programs;
@@ -40,10 +44,18 @@ pub mod properties;
 pub mod runner;
 pub mod sky;
 pub mod uniforms;
+pub mod weather;
 
 pub use compile::{CompileError, CompiledProgram, ProgramCompiler, ProgramOptions};
 pub use cpp::Defines;
 pub use macros::Environment;
+pub use options::OptionValues;
+
+/// Device features the shader-pack engine uses when the adapter has them (M19 task 2):
+/// adapter-specific format features (more storage-image formats, read-write images) and
+/// `clear_texture` (custom images with `clear = true`; without it they are made again).
+pub const OPTIONAL_FEATURES: wgpu::Features =
+    wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES.union(wgpu::Features::CLEAR_TEXTURE);
 pub use pack::{PackError, ShaderPack};
 
 pub use engine::ShaderPackEngine;

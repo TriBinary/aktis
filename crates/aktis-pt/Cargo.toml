@@ -23,11 +23,13 @@ glam.workspace = true
 thiserror.workspace = true
 log.workspace = true
 rayon.workspace = true
+zstd.workspace = true
 oidn = { workspace = true, optional = true }
 
 [features]
-# Denoising with Intel Open Image Denoise. Needs the OIDN library at build and run time
-# (OIDN_DIR; see docs/dev/getting-started.md and ADR 0011).
+default = ["denoise"]
+# Denoising with Intel Open Image Denoise. build.rs downloads the pinned package on the first
+# build (ADR 0011, ADR 0024; docs/dev/getting-started.md → "Denoiser").
 denoise = ["dep:oidn"]
 
 [dev-dependencies]

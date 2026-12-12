@@ -1,16 +1,19 @@
 //! Item models: item definitions (`assets/<ns>/items/<id>.json`, 1.21.4+), display transforms
 //! and `builtin/generated` sprites extruded into 3D.
 //!
-//! Aktis doesn't read item components or the game's runtime state, so
-//! [`ItemDefinition::select`] follows fixed "neutral" rules (see `docs/subsystems/assets.md`
-//! → "Item models"). Special renderers (chests, banners, heads…) are coded in the game, not in
-//! the assets; they are reported as unsupported.
+//! Aktis reads the item components that change an item's look ([`ItemComponents`], M16
+//! task 8) but not the game's runtime state, so [`ItemDefinition::select_with`] follows
+//! fixed "neutral" rules for everything else (see `docs/subsystems/assets.md` → "Item
+//! models"). Special renderers (chests, banners, heads…) are coded in the game, not in
+//! the assets: [`ItemSelection::specials`] names them with their fields and the renderer
+//! (`aktis-render`) builds their geometry (M17 task 6).
 
 use std::collections::BTreeMap;
 
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use serde_json::Value;
 
+use crate::components::ItemComponents;
 use crate::model::{Element, Face};
 use crate::texture::Image;
 use crate::{AssetError, AssetStack, Direction, ResourceLocation};
@@ -164,14 +167,55 @@ impl DisplayTransforms {
     }
 }
 
-/// Colour of one tinted layer (`tintindex` N uses the N-th tint of its model).
+/// Colour of one tinted layer (`tintindex` N uses the N-th tint of its model), as
+/// [`ItemDefinition::select_with`] resolves it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemTint {
-    /// A fixed colour: `constant` value, or the `default` of `dye`, `potion`, `firework`,
-    /// `map_color`, `team` and `custom_model_data` (Aktis reads no components).
+    /// A fixed colour.
     Fixed([u8; 3]),
     /// `grass`: the caller's grass colour (no biome colormaps yet).
     Grass,
+}
+
+/// A tint as an item definition gives it, before the item's components are known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TintSource {
+    /// `constant`, and the `default` of `firework` and `team` (not read from components).
+    Constant([u8; 3]),
+    /// `grass`.
+    Grass,
+    /// `dye`: the `dyed_color` component, else `default`.
+    Dye([u8; 3]),
+    /// `potion`: `potion_contents`' custom colour, else `default`.
+    Potion([u8; 3]),
+    /// `map_color`: the `map_color` component, else `default`.
+    MapColor([u8; 3]),
+    /// `custom_model_data`: entry `index` of its colours, else `default`.
+    CustomModelData {
+        /// Index into `custom_model_data.colors`.
+        index: usize,
+        /// Colour without that entry.
+        default: [u8; 3],
+    },
+}
+
+impl TintSource {
+    /// The colour for an item with `components`.
+    pub fn resolve(self, components: &ItemComponents) -> ItemTint {
+        ItemTint::Fixed(match self {
+            Self::Grass => return ItemTint::Grass,
+            Self::Constant(c) => c,
+            Self::Dye(d) => components.dyed_color.unwrap_or(d),
+            Self::Potion(d) => components.potion_color.unwrap_or(d),
+            Self::MapColor(d) => components.map_color.unwrap_or(d),
+            Self::CustomModelData { index, default } => components
+                .custom_model_data
+                .colors
+                .get(index)
+                .copied()
+                .unwrap_or(default),
+        })
+    }
 }
 
 /// A node of an item definition's model tree.
@@ -182,7 +226,7 @@ pub enum ItemModel {
         /// Model location.
         model: ResourceLocation,
         /// Tints by tint index.
-        tints: Vec<Option<ItemTint>>,
+        tints: Vec<Option<TintSource>>,
     },
     /// `composite`: all sub-models together.
     Composite(Vec<ItemModel>),
@@ -190,6 +234,10 @@ pub enum ItemModel {
     Condition {
         /// Property name without the `minecraft:` prefix.
         property: String,
+        /// `index` (`custom_model_data`; default 0).
+        index: usize,
+        /// `component` (`has_component`).
+        component: Option<String>,
         /// Model when true.
         on_true: Box<ItemModel>,
         /// Model when false.
@@ -199,6 +247,8 @@ pub enum ItemModel {
     Select {
         /// Property name without the `minecraft:` prefix.
         property: String,
+        /// `index` (`custom_model_data`; default 0).
+        index: usize,
         /// `(when values, model)`; `when` may list several values.
         cases: Vec<(Vec<String>, ItemModel)>,
         /// Model when no case matches.
@@ -208,15 +258,23 @@ pub enum ItemModel {
     RangeDispatch {
         /// Property name without the `minecraft:` prefix.
         property: String,
+        /// `index` (`custom_model_data`; default 0).
+        index: usize,
+        /// `scale` the value is multiplied by (default 1).
+        scale: f32,
         /// `(threshold, model)` in file order.
         entries: Vec<(f32, ItemModel)>,
         /// Model below every threshold.
         fallback: Option<Box<ItemModel>>,
     },
-    /// `special`: a renderer coded in the game (chest, banner, head…), not drawn by Aktis.
-    Special {
-        /// The special model's `type` (e.g. `minecraft:chest`).
-        kind: String,
+    /// `special`: a renderer coded in the game (chest, banner, head…).
+    Special(SpecialModel),
+    /// Any node with a `transformation`: the node, its geometry moved by the matrix.
+    Transformed {
+        /// The node's `transformation` (block units, applied before the display transform).
+        transformation: Mat4,
+        /// The node itself.
+        model: Box<ItemModel>,
     },
     /// `bundle/selected_item`: the item selected in a bundle (none without components).
     BundleSelectedItem,
@@ -226,6 +284,18 @@ pub enum ItemModel {
     Unknown(String),
 }
 
+/// A `special` node: the game's coded renderer and the model whose display transforms it
+/// uses.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpecialModel {
+    /// The renderer's `model.type` without the `minecraft:` prefix (e.g. `chest`).
+    pub kind: String,
+    /// The renderer's other string fields (`texture`, `color`, `kind`, `pose`…).
+    pub fields: BTreeMap<String, String>,
+    /// `base`: the model giving the display transforms (`None` if missing).
+    pub base: Option<ResourceLocation>,
+}
+
 /// A model to draw for an item, with the tints of its layers.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ItemModelRef {
@@ -233,14 +303,27 @@ pub struct ItemModelRef {
     pub model: ResourceLocation,
     /// Tints by tint index.
     pub tints: Vec<Option<ItemTint>>,
+    /// The `transformation`s of the nodes above it, multiplied (identity without any).
+    pub transform: Mat4,
+}
+
+/// A special renderer to draw for an item.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpecialRef {
+    /// The renderer and its fields.
+    pub special: SpecialModel,
+    /// The `transformation`s of the nodes above it, multiplied (identity without any).
+    pub transform: Mat4,
 }
 
 /// Result of [`ItemDefinition::select`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ItemSelection {
-    /// Models to draw, all with the same transform.
+    /// Models to draw, each with its own transform.
     pub models: Vec<ItemModelRef>,
-    /// Special renderers and unknown types met on the way (not drawn).
+    /// Special renderers met on the way (the renderer draws those it knows).
+    pub specials: Vec<SpecialRef>,
+    /// Unknown node types met on the way (not drawn).
     pub unsupported: Vec<String>,
 }
 
@@ -274,64 +357,129 @@ impl ItemDefinition {
         Ok(Self { model })
     }
 
-    /// The models to draw in `context` without item components:
+    /// The models to draw in `context` for a plain item (no components); see
+    /// [`Self::select_with`].
+    pub fn select(&self, context: DisplayContext) -> ItemSelection {
+        self.select_with(context, &ItemComponents::default())
+    }
+
+    /// The models to draw in `context` for an item with `components`:
     ///
     /// | Node | Picks |
     /// |---|---|
-    /// | `condition` | `on_false` |
+    /// | `condition` on `custom_model_data` | flag `index` (missing: false) |
+    /// | `condition` on `has_component` | whether `component` is present |
+    /// | other `condition` | `on_false` |
     /// | `select` on `display_context` | the case listing `context`, else the fallback |
+    /// | `select` on `custom_model_data` | the case listing string `index`, else the fallback |
     /// | other `select` | the fallback (none: nothing) |
-    /// | `range_dispatch` | the entry with the highest threshold ≤ 0, else the fallback |
+    /// | `range_dispatch` | the entry with the highest threshold ≤ the value (float `index` × `scale` for `custom_model_data`, else 0), else the fallback |
     /// | `composite` | every sub-model |
-    /// | `special`, unknown | nothing; listed in `unsupported` |
+    /// | `special` | listed in `specials` |
+    /// | unknown | nothing; listed in `unsupported` |
+    /// | any node's `transformation` | multiplied into the transforms below it |
     /// | `bundle/selected_item`, `empty` | nothing |
-    pub fn select(&self, context: DisplayContext) -> ItemSelection {
+    ///
+    /// Tints are resolved with the components ([`TintSource::resolve`]).
+    pub fn select_with(
+        &self,
+        context: DisplayContext,
+        components: &ItemComponents,
+    ) -> ItemSelection {
         let mut out = ItemSelection::default();
-        collect(&self.model, context, &mut out);
+        collect(&self.model, context, components, Mat4::IDENTITY, &mut out);
         out
     }
 }
 
-fn collect(m: &ItemModel, ctx: DisplayContext, out: &mut ItemSelection) {
+fn collect(
+    m: &ItemModel,
+    ctx: DisplayContext,
+    c: &ItemComponents,
+    transform: Mat4,
+    out: &mut ItemSelection,
+) {
+    let collect = |m: &ItemModel, out: &mut ItemSelection| collect(m, ctx, c, transform, out);
     match m {
         ItemModel::Model { model, tints } => out.models.push(ItemModelRef {
             model: model.clone(),
-            tints: tints.clone(),
+            tints: tints.iter().map(|t| t.map(|t| t.resolve(c))).collect(),
+            transform,
         }),
-        ItemModel::Composite(ms) => ms.iter().for_each(|m| collect(m, ctx, out)),
-        ItemModel::Condition { on_false, .. } => collect(on_false, ctx, out),
+        ItemModel::Composite(ms) => ms.iter().for_each(|m| collect(m, out)),
+        ItemModel::Transformed {
+            transformation,
+            model,
+        } => self::collect(model, ctx, c, transform * *transformation, out),
+        ItemModel::Condition {
+            property,
+            index,
+            component,
+            on_true,
+            on_false,
+        } => {
+            let value = match property.as_str() {
+                "custom_model_data" => c
+                    .custom_model_data
+                    .flags
+                    .get(*index)
+                    .copied()
+                    .unwrap_or(false),
+                "has_component" => component.as_deref().is_some_and(|n| c.has(n)),
+                _ => false,
+            };
+            collect(if value { on_true } else { on_false }, out);
+        }
         ItemModel::Select {
             property,
+            index,
             cases,
             fallback,
         } => {
-            let case = (property == "display_context")
-                .then(|| {
-                    cases
-                        .iter()
-                        .find(|(when, _)| when.iter().any(|w| w == ctx.name()))
-                })
-                .flatten();
+            let key = match property.as_str() {
+                "display_context" => Some(ctx.name()),
+                "custom_model_data" => c.custom_model_data.strings.get(*index).map(String::as_str),
+                _ => None,
+            };
+            let case = key.and_then(|k| cases.iter().find(|(when, _)| when.iter().any(|w| w == k)));
             match (case, fallback) {
-                (Some((_, m)), _) => collect(m, ctx, out),
-                (None, Some(f)) => collect(f, ctx, out),
+                (Some((_, m)), _) => collect(m, out),
+                (None, Some(f)) => collect(f, out),
                 (None, None) => {}
             }
         }
         ItemModel::RangeDispatch {
-            entries, fallback, ..
+            property,
+            index,
+            scale,
+            entries,
+            fallback,
         } => {
+            let value = match property.as_str() {
+                "custom_model_data" => {
+                    c.custom_model_data
+                        .floats
+                        .get(*index)
+                        .copied()
+                        .unwrap_or(0.0)
+                        * scale
+                }
+                _ => 0.0,
+            };
             let entry = entries
                 .iter()
-                .filter(|(t, _)| *t <= 0.0)
+                .filter(|(t, _)| *t <= value)
                 .max_by(|a, b| a.0.total_cmp(&b.0));
             match (entry, fallback) {
-                (Some((_, m)), _) => collect(m, ctx, out),
-                (None, Some(f)) => collect(f, ctx, out),
+                (Some((_, m)), _) => collect(m, out),
+                (None, Some(f)) => collect(f, out),
                 (None, None) => {}
             }
         }
-        ItemModel::Special { kind } => out.unsupported.push(kind.clone()),
+        ItemModel::Special(special) => out.specials.push(SpecialRef {
+            special: special.clone(),
+            transform,
+        }),
         ItemModel::Unknown(t) => out.unsupported.push(t.clone()),
         ItemModel::BundleSelectedItem | ItemModel::Empty => {}
     }
@@ -342,6 +490,64 @@ fn strip_ns(s: &str) -> &str {
 }
 
 fn parse_model(v: &Value) -> Result<ItemModel, String> {
+    let node = parse_node(v)?;
+    Ok(match v.get("transformation") {
+        Some(t) => ItemModel::Transformed {
+            transformation: parse_transformation(t)
+                .ok_or("`transformation` is neither a matrix nor a decomposed transform")?,
+            model: Box::new(node),
+        },
+        None => node,
+    })
+}
+
+/// A `transformation`: 16 numbers (a row-major matrix) or `{translation, left_rotation,
+/// scale, right_rotation}` (`T · L · S · R`), rotations as `[x, y, z, w]` quaternions or
+/// `{axis, angle}` (radians).
+fn parse_transformation(v: &Value) -> Option<Mat4> {
+    let nums = |v: &Value| -> Option<Vec<f32>> {
+        v.as_array()?
+            .iter()
+            .map(|x| x.as_f64().map(|x| x as f32))
+            .collect()
+    };
+    if let Some(m) = nums(v).filter(|m| m.len() == 16) {
+        return Some(Mat4::from_cols_slice(&m).transpose());
+    }
+    let obj = v.as_object()?;
+    let vec3 = |key: &str, default: Vec3| -> Option<Vec3> {
+        match obj.get(key) {
+            None => Some(default),
+            Some(v) => nums(v)
+                .filter(|a| a.len() == 3)
+                .map(|a| Vec3::new(a[0], a[1], a[2])),
+        }
+    };
+    let rotation = |key: &str| -> Option<Quat> {
+        match obj.get(key) {
+            None => Some(Quat::IDENTITY),
+            Some(v @ Value::Array(_)) => nums(v)
+                .filter(|a| a.len() == 4)
+                .map(|a| Quat::from_xyzw(a[0], a[1], a[2], a[3]).normalize()),
+            Some(v) => {
+                let axis = nums(v.get("axis")?).filter(|a| a.len() == 3)?;
+                let angle = v.get("angle")?.as_f64()? as f32;
+                Some(Quat::from_axis_angle(
+                    Vec3::new(axis[0], axis[1], axis[2]).normalize_or_zero(),
+                    angle,
+                ))
+            }
+        }
+    };
+    Some(
+        Mat4::from_translation(vec3("translation", Vec3::ZERO)?)
+            * Mat4::from_quat(rotation("left_rotation")?)
+            * Mat4::from_scale(vec3("scale", Vec3::ONE)?)
+            * Mat4::from_quat(rotation("right_rotation")?),
+    )
+}
+
+fn parse_node(v: &Value) -> Result<ItemModel, String> {
     let ty = v
         .get("type")
         .and_then(Value::as_str)
@@ -352,6 +558,7 @@ fn parse_model(v: &Value) -> Result<ItemModel, String> {
     let opt = |key: &str| -> Result<Option<Box<ItemModel>>, String> {
         v.get(key).map(|m| parse_model(m).map(Box::new)).transpose()
     };
+    let index = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
     let property = || {
         v.get("property")
             .and_then(Value::as_str)
@@ -383,6 +590,11 @@ fn parse_model(v: &Value) -> Result<ItemModel, String> {
         ),
         "condition" => ItemModel::Condition {
             property: property()?,
+            index,
+            component: v
+                .get("component")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
             on_true: Box::new(sub("on_true")?),
             on_false: Box::new(sub("on_false")?),
         },
@@ -405,6 +617,7 @@ fn parse_model(v: &Value) -> Result<ItemModel, String> {
             }
             ItemModel::Select {
                 property: property()?,
+                index,
                 cases,
                 fallback: opt("fallback")?,
             }
@@ -427,18 +640,34 @@ fn parse_model(v: &Value) -> Result<ItemModel, String> {
             }
             ItemModel::RangeDispatch {
                 property: property()?,
+                index,
+                scale: v.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32,
                 entries,
                 fallback: opt("fallback")?,
             }
         }
-        "special" => ItemModel::Special {
-            kind: v
-                .get("model")
-                .and_then(|m| m.get("type"))
+        "special" => {
+            let model = v.get("model").ok_or("`special` without `model`")?;
+            let kind = model
+                .get("type")
                 .and_then(Value::as_str)
-                .ok_or("`special` without `model.type`")?
-                .to_owned(),
-        },
+                .ok_or("`special` without `model.type`")?;
+            let fields = model
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(k, _)| k.as_str() != "type")
+                .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                .collect();
+            ItemModel::Special(SpecialModel {
+                kind: strip_ns(kind).to_owned(),
+                fields,
+                base: v
+                    .get("base")
+                    .and_then(Value::as_str)
+                    .and_then(|b| ResourceLocation::parse(b).ok()),
+            })
+        }
         "bundle/selected_item" => ItemModel::BundleSelectedItem,
         "empty" => ItemModel::Empty,
         _ => ItemModel::Unknown(ty.to_owned()),
@@ -453,14 +682,20 @@ fn value_text(v: &Value) -> String {
     }
 }
 
-fn parse_tint(v: &Value) -> Option<ItemTint> {
+fn parse_tint(v: &Value) -> Option<TintSource> {
     let ty = v.get("type").and_then(Value::as_str).map(strip_ns)?;
+    let default = || parse_color(v.get("default")?);
     match ty {
-        "grass" => Some(ItemTint::Grass),
-        "constant" => parse_color(v.get("value")?).map(ItemTint::Fixed),
-        "dye" | "potion" | "firework" | "map_color" | "team" | "custom_model_data" => {
-            parse_color(v.get("default")?).map(ItemTint::Fixed)
-        }
+        "grass" => Some(TintSource::Grass),
+        "constant" => parse_color(v.get("value")?).map(TintSource::Constant),
+        "dye" => default().map(TintSource::Dye),
+        "potion" => default().map(TintSource::Potion),
+        "map_color" => default().map(TintSource::MapColor),
+        "custom_model_data" => default().map(|default| TintSource::CustomModelData {
+            index: v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
+            default,
+        }),
+        "firework" | "team" => default().map(TintSource::Constant),
         other => {
             log::debug!("unknown item tint type `{other}`");
             None
@@ -769,9 +1004,14 @@ mod tests {
             names(&sel),
             ["minecraft:a/idle", "minecraft:b/framed", "minecraft:c/zero"]
         );
+        assert_eq!(sel.unsupported, ["minecraft:future_thing"]);
+        assert_eq!(sel.specials.len(), 1);
+        let chest = &sel.specials[0].special;
+        assert_eq!(chest.kind, "chest");
+        assert_eq!(chest.fields["texture"], "minecraft:normal");
         assert_eq!(
-            sel.unsupported,
-            ["minecraft:chest", "minecraft:future_thing"]
+            chest.base.as_ref().unwrap().to_string(),
+            "minecraft:item/chest"
         );
         assert_eq!(
             names(&d.select(DisplayContext::Ground))[1],
@@ -799,6 +1039,87 @@ mod tests {
     }
 
     #[test]
+    fn components_pick_branches_and_tints() {
+        let d = def(&format!(
+            r#"{{"model": {{"type": "minecraft:composite", "models": [
+                {{"type": "condition", "property": "minecraft:custom_model_data", "index": 1,
+                  "on_true": {}, "on_false": {}}},
+                {{"type": "condition", "property": "has_component",
+                  "component": "minecraft:dyed_color", "on_true": {}, "on_false": {}}},
+                {{"type": "select", "property": "custom_model_data",
+                  "cases": [{{"when": "ruby", "model": {}}}], "fallback": {}}},
+                {{"type": "range_dispatch", "property": "custom_model_data", "scale": 2,
+                  "entries": [{{"threshold": 1.0, "model": {}}},
+                              {{"threshold": 5.0, "model": {}}}], "fallback": {}}},
+                {{"type": "model", "model": "t/tinted", "tints": [
+                  {{"type": "dye", "default": -6265536}},
+                  {{"type": "custom_model_data", "index": 1, "default": 255}},
+                  {{"type": "potion", "default": 0}},
+                  {{"type": "map_color", "default": 0}}]}}
+            ]}}}}"#,
+            model("a/flag"),
+            model("a/plain"),
+            model("b/dyed"),
+            model("b/undyed"),
+            model("c/ruby"),
+            model("c/other"),
+            model("d/one"),
+            model("d/five"),
+            model("d/none"),
+        ));
+        // A plain item takes every neutral branch and the defaults.
+        let plain = d.select(DisplayContext::Fixed);
+        assert_eq!(
+            names(&plain),
+            [
+                "minecraft:a/plain",
+                "minecraft:b/undyed",
+                "minecraft:c/other",
+                "minecraft:d/none",
+                "minecraft:t/tinted"
+            ]
+        );
+        assert_eq!(
+            plain.models[4].tints,
+            [
+                Some(ItemTint::Fixed([0xA0, 0x65, 0x40])),
+                Some(ItemTint::Fixed([0, 0, 255])),
+                Some(ItemTint::Fixed([0; 3])),
+                Some(ItemTint::Fixed([0; 3])),
+            ]
+        );
+        let c = ItemComponents {
+            dyed_color: Some([1, 2, 3]),
+            custom_model_data: crate::CustomModelData {
+                floats: vec![1.5],
+                flags: vec![false, true],
+                strings: vec!["ruby".into()],
+                colors: vec![[9, 9, 9], [4, 5, 6]],
+            },
+            map_color: Some([7, 7, 7]),
+            potion_color: Some([8, 8, 8]),
+            present: ["minecraft:dyed_color".to_owned()].into(),
+            ..Default::default()
+        };
+        let sel = d.select_with(DisplayContext::Fixed, &c);
+        // 1.5 × scale 2 = 3: the entry at 1 (5 is too high).
+        assert_eq!(
+            names(&sel),
+            [
+                "minecraft:a/flag",
+                "minecraft:b/dyed",
+                "minecraft:c/ruby",
+                "minecraft:d/one",
+                "minecraft:t/tinted"
+            ]
+        );
+        assert_eq!(
+            sel.models[4].tints,
+            [[1, 2, 3], [4, 5, 6], [8, 8, 8], [7, 7, 7]].map(|c| Some(ItemTint::Fixed(c)))
+        );
+    }
+
+    #[test]
     fn invalid_definitions() {
         for bad in [
             r#"{}"#,
@@ -812,6 +1133,7 @@ mod tests {
             r#"{"model": {"type": "minecraft:range_dispatch", "property": "x",
                 "entries": [{"model": {"type": "empty"}}]}}"#,
             r#"{"model": {"type": "minecraft:special", "base": "x"}}"#,
+            r#"{"model": {"type": "minecraft:empty", "transformation": {"scale": 2}}}"#,
         ] {
             assert!(
                 matches!(
@@ -825,6 +1147,47 @@ mod tests {
             ItemDefinition::parse("t", b"{"),
             Err(AssetError::Json(..))
         ));
+    }
+
+    #[test]
+    fn transformations_apply_to_their_subtrees() {
+        // The 26.x bed: the foot one block south of the head; a shield's flip on a
+        // condition reaches the special node under it.
+        let d = def(r#"{"model": {"type": "minecraft:composite", "models": [
+            {"type": "minecraft:model", "model": "minecraft:block/red_bed_head"},
+            {"type": "minecraft:model", "model": "minecraft:block/red_bed_foot",
+             "transformation": {"left_rotation": [0, 0, 0, 1], "right_rotation": [0, 0, 0, 1],
+                                "scale": [1, 1, 1], "translation": [0, 0, 1]}},
+            {"type": "minecraft:condition", "property": "minecraft:using_item",
+             "on_false": {"type": "minecraft:special", "base": "minecraft:item/shield",
+                          "model": {"type": "minecraft:shield"}},
+             "on_true": {"type": "minecraft:empty"},
+             "transformation": {"scale": [1, -1, -1]}},
+            {"type": "minecraft:model", "model": "minecraft:item/turned",
+             "transformation": {"left_rotation": {"axis": [0, 1, 0], "angle": 1.5707964},
+                                "translation": [0.5, 0, 0]}},
+            {"type": "minecraft:model", "model": "minecraft:item/matrix",
+             "transformation": [1, 0, 0, 2, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]}
+        ]}}"#);
+        let sel = d.select(DisplayContext::Gui);
+        assert_eq!(sel.models[0].transform, Mat4::IDENTITY);
+        let foot = sel.models[1].transform;
+        assert!(foot.transform_point3(Vec3::ZERO).abs_diff_eq(Vec3::Z, 1e-6));
+        let shield = &sel.specials[0];
+        assert_eq!(shield.special.kind, "shield");
+        assert!(
+            shield
+                .transform
+                .transform_point3(Vec3::ONE)
+                .abs_diff_eq(Vec3::new(1.0, -1.0, -1.0), 1e-6)
+        );
+        let turned = sel.models[2].transform.transform_point3(Vec3::X);
+        assert!(
+            turned.abs_diff_eq(Vec3::new(0.5, 0.0, -1.0), 1e-5),
+            "{turned}"
+        );
+        let moved = sel.models[3].transform.transform_point3(Vec3::ZERO);
+        assert!(moved.abs_diff_eq(Vec3::new(2.0, 0.0, 0.0), 1e-6), "{moved}");
     }
 
     #[test]

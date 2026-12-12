@@ -1,6 +1,7 @@
 # 0018: Animation is per-property keyframe tracks evaluated in aktis-scene; frames go to disk and the user's own ffmpeg encodes them
 
-- **Status:** Accepted
+- **Status:** Accepted; partly superseded by [0024](0024-everything-built-in.md) (releases
+  ship an LGPL ffmpeg next to `aktis`, found before the user's; point 3 otherwise stands)
 - **Date:** 2026-11-30
 
 ## Context

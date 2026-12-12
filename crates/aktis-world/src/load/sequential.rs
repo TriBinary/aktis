@@ -106,6 +106,10 @@ fn decode_chunk(bytes: &[u8], cx: i32, cz: i32, grid: &mut BlockGrid) -> Result<
         return Ok(false);
     }
     let sel = *grid.selection();
+    // Block entities (M16; added after the parallel loader replaced this one).
+    for e in read_block_entities(&chunk.block_entities, cx, cz, &sel) {
+        grid.insert_block_entity(e);
+    }
     // Light of every section (a missing sky array looks upwards, past the selection).
     if chunk.is_light_on.unwrap_or(0) != 0 {
         let mut light = crate::light::ChunkLight::default();
@@ -148,6 +152,13 @@ fn decode_chunk(bytes: &[u8], cx: i32, cz: i32, grid: &mut BlockGrid) -> Result<
         let (lo, hi) = (key.y * 16, key.y * 16 + 15);
         if hi < sel.min.y || lo > sel.max.y {
             continue;
+        }
+        if let Some(b) = &sec.biomes
+            && !b.palette.is_empty()
+        {
+            let data = b.data.as_ref().map(|d| d.to_vec());
+            grid.biome_map_mut()
+                .insert_raw(key, &b.palette, data.as_deref());
         }
         let Some(bs) = sec.block_states else { continue };
         if bs.palette.is_empty() {

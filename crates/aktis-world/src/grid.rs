@@ -1,10 +1,12 @@
 //! The loaded part of a world: sections of interned block-state ids.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use glam::IVec3;
 
-use crate::{BlockState, Light, LightData, Selection, WorldError};
+use crate::{
+    BiomeId, BiomeMap, Biomes, BlockEntity, BlockState, Light, LightData, Selection, WorldError,
+};
 
 /// Index into [`BlockStates`].
 pub type BlockId = u16;
@@ -107,6 +109,19 @@ pub struct BlockGrid {
     states: BlockStates,
     sections: HashMap<IVec3, Section>,
     light: LightData,
+    biomes: BiomeMap,
+    /// Block entities inside the selection, by position (M16).
+    block_entities: BTreeMap<IVec3Key, BlockEntity>,
+}
+
+/// A block position ordered y, z, x (so block entities list in the order sections do).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct IVec3Key(i32, i32, i32);
+
+impl From<IVec3> for IVec3Key {
+    fn from(p: IVec3) -> Self {
+        Self(p.y, p.z, p.x)
+    }
 }
 
 impl BlockGrid {
@@ -117,6 +132,8 @@ impl BlockGrid {
             states: BlockStates::default(),
             sections: HashMap::new(),
             light: LightData::default(),
+            biomes: BiomeMap::default(),
+            block_entities: BTreeMap::new(),
         }
     }
 
@@ -133,6 +150,12 @@ impl BlockGrid {
     /// Mutable block-state table (for interning while loading).
     pub fn states_mut(&mut self) -> &mut BlockStates {
         &mut self.states
+    }
+
+    /// The block-state and biome tables together (far terrain interns into both,
+    /// [`World::load_far`](crate::World::load_far)).
+    pub fn tables_mut(&mut self) -> (&mut BlockStates, &mut Biomes) {
+        (&mut self.states, self.biomes.biomes_mut())
     }
 
     /// Block id at a world position; [`AIR`] outside the selection or in empty sections.
@@ -162,6 +185,22 @@ impl BlockGrid {
     /// Mutable light (for loading and tests).
     pub fn light_data_mut(&mut self) -> &mut LightData {
         &mut self.light
+    }
+
+    /// Biome at a world position (M10), also outside the selection within the loaded
+    /// chunks; `None` where no section with biomes was loaded.
+    pub fn biome(&self, pos: IVec3) -> Option<BiomeId> {
+        self.biomes.get(pos)
+    }
+
+    /// The biomes of the loaded sections and their names.
+    pub fn biome_map(&self) -> &BiomeMap {
+        &self.biomes
+    }
+
+    /// Mutable biomes (for loading and tests).
+    pub fn biome_map_mut(&mut self) -> &mut BiomeMap {
+        &mut self.biomes
     }
 
     /// Block state at a world position.
@@ -207,6 +246,76 @@ impl BlockGrid {
         }
     }
 
+    /// The block entities inside the selection (M16), ordered by y, then z, then x.
+    pub fn block_entities(&self) -> impl Iterator<Item = &BlockEntity> {
+        self.block_entities.values()
+    }
+
+    /// The block entity at a position, if any.
+    pub fn block_entity(&self, pos: IVec3) -> Option<&BlockEntity> {
+        self.block_entities.get(&pos.into())
+    }
+
+    /// Number of block entities.
+    pub fn block_entity_count(&self) -> usize {
+        self.block_entities.len()
+    }
+
+    /// Stores a block entity (replacing one at the same position). Positions outside the
+    /// selection are ignored (returns false).
+    pub fn insert_block_entity(&mut self, entity: BlockEntity) -> bool {
+        if !self.selection.contains(entity.pos) {
+            return false;
+        }
+        self.block_entities.insert(entity.pos.into(), entity);
+        true
+    }
+
+    /// Forgets a chunk column's blocks, light, biomes and block entities (before it is read
+    /// again).
+    /// This grid moved to `selection` (M22 task 1): the chunks of both selections keep
+    /// their blocks, light, biomes and block entities, the rest is left out, and the
+    /// block-state and biome tables are kept whole, so every id stays valid. Chunks only
+    /// `selection` covers are empty until read ([`crate::World::move_area`]).
+    pub fn moved(&self, selection: Selection) -> Self {
+        let old = self.selection;
+        let both = move |cx: i32, cz: i32| {
+            let inside = |s: &Selection| {
+                cx * 16 + 15 >= s.min.x
+                    && cx * 16 <= s.max.x
+                    && cz * 16 + 15 >= s.min.z
+                    && cz * 16 <= s.max.z
+            };
+            inside(&old) && inside(&selection)
+        };
+        Self {
+            selection,
+            states: self.states.clone(),
+            sections: self
+                .sections
+                .iter()
+                .filter(|(k, _)| both(k.x, k.z))
+                .map(|(&k, v)| (k, v.clone()))
+                .collect(),
+            light: self.light.filtered(both),
+            biomes: self.biomes.filtered(both),
+            block_entities: self
+                .block_entities
+                .iter()
+                .filter(|(_, e)| selection.contains(e.pos) && old.contains(e.pos))
+                .map(|(&k, v)| (k, v.clone()))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn clear_chunk(&mut self, cx: i32, cz: i32) {
+        self.block_entities
+            .retain(|_, e| (e.pos.x.div_euclid(16), e.pos.z.div_euclid(16)) != (cx, cz));
+        self.sections.retain(|k, _| (k.x, k.z) != (cx, cz));
+        self.light.remove_chunk(cx, cz);
+        self.biomes.remove_column(cx, cz);
+    }
+
     /// Sets one block. Positions outside the selection are ignored (returns false).
     pub fn set(&mut self, pos: IVec3, id: BlockId) -> bool {
         if !self.selection.contains(pos) {
@@ -233,7 +342,8 @@ impl BlockGrid {
         self.sections.len()
     }
 
-    /// Approximate heap bytes of the blocks and saved light: table slots and boxed arrays.
+    /// Approximate heap bytes of the blocks, saved light and biomes: table slots and boxed
+    /// arrays.
     /// The block-state table and allocator overhead aren't counted (benchmarks, budgets).
     pub fn heap_bytes(&self) -> u64 {
         let slot = std::mem::size_of::<(IVec3, Section)>() as u64 + 1;
@@ -245,6 +355,7 @@ impl BlockGrid {
         self.sections.capacity() as u64 * slot
             + dense * std::mem::size_of::<[BlockId; 4096]>() as u64
             + self.light.heap_bytes()
+            + self.biomes.heap_bytes()
     }
 }
 

@@ -8,6 +8,15 @@ viewport, and render every frame with either engine to a PNG sequence or a video
 
 ## Status
 
+**M20 (done 2026-12-06; [ADR 0044](../decisions/0044-bezier-key-handles.md),
+[ADR 0045](../decisions/0045-temporal-denoising.md)):** a graph editor as the Timeline
+tab's second view, `bezier` keys with editable handles, more keyed values (`engine.spp`,
+sky colour and map pitch/roll, gradient stops, moon and stars, fog layers, material
+override values), and the first load centred on the keyed camera (tasks 1, 3, 4);
+animated block textures follow the timeline clock (task 2); mob props animate position,
+yaw and head, and a viewport gizmo keys prop moves (task 6); temporal denoising blends the
+denoised frames of animation jobs (task 5).
+
 **M9 (ADR 0022):** the timeline, playback, Orbit helper and render queue live in Video
 projects' Animate and Deliver pages since task 7 ([app.md → Video
 workspace](app.md#video-workspace-m9-task-7)), with a per-project `queue.toml` and output
@@ -21,8 +30,9 @@ the frame clock in all three engines (task 4);
 the bottom panel with the dope sheet, stopwatches, value fields, auto-key and Key camera
 (task 5a); key selection, dragging, delete, copy-paste and the mode menu (task 5b);
 undo/redo (task 5c); playback, the path overlay and the frame guide (task 6); the Orbit
-helper (task 7); the output resolution and Render size (task 8; since M9 task 6 the canvas and Preview scale, [app.md → Canvas](app.md#canvas)); render jobs to PNG and the
-render queue (tasks 9a, 9b); video encoding through the user's ffmpeg (task 10); frame
+helper (task 7); the output resolution and Render size (task 8; since M9 task 6 the canvas and Preview scale, [app.md → Canvas](app.md#canvas)); render jobs to PNG (since M15 also PNG 16-bit, JPEG and EXR) and the
+render queue (tasks 9a, 9b); video encoding through ffmpeg (task 10; releases ship an LGPL
+ffmpeg since ADR 0024); frame
 times and the warm-up check (task 11, see "Performance"). Headless rendering is `Planned`.
 Decisions with long-term weight are in [ADR 0018](../decisions/0018-animation-tracks-and-frame-output.md);
 the task list is in [roadmap.md](../roadmap.md#m7-animation-done).
@@ -51,19 +61,38 @@ track; everything else is a scalar track.
 
 | Group | Tracks |
 |---|---|
-| Camera | `position` (vec3, spatial path), `yaw`, `pitch`, `roll` (new), `fov_y`, `exposure`, `look_at` (vec3, optional, see "Camera paths") |
+| Camera | `position` (vec3, spatial path), `yaw`, `pitch`, `roll` (new), `fov_y`, `exposure`, `aperture`, `focus_distance`, `shift_x`, `shift_y`, `ortho_height`, `eye_separation` (M11), `look_at` (vec3, optional, see "Camera paths") |
 | Sun | `azimuth`, `altitude`, `intensity`, `angular_diameter` |
 | Sky | `intensity`, `turbidity` |
 | Fog | `density`, `height_falloff`, `base_height`, `color` (vec3, linear RGB), `anisotropy` |
+| Water (M13) | `water.wave_height`, `water.wave_frequency`, `water.color` (vec3, linear RGB), `water.clarity`, `water.murk`, `water.plane.height`; wave mode, colour mode and the plane switches are not keyed. Waves also move with the timeline clock (`FrameClock::time`) without any key |
+| Block light (M14) | `block_light.strength` |
+| Weather (M19 task 5c) | `weather.rain` (0–1; shader packs only) |
+| Clip (M18 task 3) | `clip.min`, `clip.max` (vec3, the corner blocks; rounded to whole blocks when used, so a moving box steps a block at a time); the On switch is not keyed. The dope sheet has a Clip group |
+| Props (M17 task 4) | Per prop: `props.<name>.position` (vec3), `.yaw` (wraps like the camera's yaw), `.head`, `.body`, `.left_arm`, `.right_arm`, `.left_leg`, `.right_leg` (vec3 degrees, each component on its own). Renaming a prop renames its tracks; deleting it removes them. The dope sheet shows one group per prop, named after it, with rows Position, Yaw, Head, Body, Left arm, Right arm, Left leg, Right leg; a mob prop (M20) has only `.position`, `.yaw` and `.head` (`PropKind::fields`), and its group only those rows. The viewport gizmo (app.md → "Gizmo") keys position and yaw like the Inspector fields |
+| Light groups (M15) | `post.light_groups.sun.strength`, `.sun.color`, `.sky.strength`, `.sky.color`, `.block.strength`, `.block.color` (colours vec3, linear RGB); path tracer with Passes on |
+| Sky (M20) | `sky.color` (vec3, the Colour mode's colour), `sky.map.pitch`, `sky.map.roll` (wrap, −180…180°), `sky.gradient.<i>.elevation` and `.color` (vec3) per stop (index 0–7) |
+| Night (M20) | `night.moon`, `night.stars` (path tracer); the phase isn't keyed |
+| Fog layers (M20) | `fog.layers.<i>.height`, `.thickness`, `.density` per layer (index 0–3) |
+| Materials (M20) | `materials.<target>.<field>`, field `emission`, `smoothness`, `metalness`, `ior` or `subsurface`. The track drives the last override with that target (the one that wins), and only fields that override sets; `refractive` isn't keyed. Path tracer only |
+| Render (M20) | `engine.spp`: not a scene value. Rounded to a whole number (at least 1); jobs render each frame to the spp at that frame (clamped to the Samples range), and in a Video project the viewport's target follows the playhead while no job runs |
 
 Not keyframed, but driven by the timeline clock:
 
 - **Shader-pack time:** `frameTimeCounter` = timeline time in seconds, `frameTime` = 1/fps.
   `worldTime` still comes from the sun's position, as ADR 0016 says.
 
-Not animated in M7: engine settings (spp, bounces, denoise, shader pack and its options),
-the world, the selection, resource packs, and animated block textures (`.mcmeta`), which
-keep their first frame (`assets.md`).
+List entries (fog layers, gradient stops) are keyed by index: removing an entry leaves a
+track whose index no longer exists, which has no effect until an entry fills it again. A
+material track whose target no longer exists does nothing in the same way.
+
+Not animated: engine settings other than spp (bounces, denoise, shader pack and its
+options), switches and modes, resolution, the world, the selection and resource packs.
+
+Driven by the clock without keys (M20 task 2): animated block textures (`.mcmeta` frames,
+water and lava flow included) show their frame at `FrameClock::time`, 20 ticks per second,
+in every engine; stills and Image projects show the first frame ([render-core.md →
+Animated textures](render-core.md#animated-textures-m20-task-2)).
 
 ### Data model
 
@@ -92,14 +121,25 @@ Interpolation modes (`Interp`):
 | `linear` | Straight line |
 | `smooth` (default) | Cubic Hermite with automatic tangents: Catmull-Rom slopes at inner keys, clamped to 3 × the smaller neighbouring slope (Fritsch–Carlson), so the curve never overshoots and is monotone where the keys are; slope 0 at a local peak or dip and at the first and last key (it starts and ends at rest, so two `smooth` keys move like `ease`) |
 | `ease` | Cubic ease in and out (zero slope at both keys) |
+| `bezier` (M20) | Cubic Bézier through this key's `out` handle and the next key's `in` handle |
 
-No editable Bézier handles in M7. Before the first key a track holds the first value; after
-the last key it holds the last.
+**Handles (M20, ADR 0044):** a key may store `in` and `out` handles, each an offset
+`(dt, dv)` from the key (seconds, value; vector tracks share `dt` and keep one `dv` per
+component). A `bezier` segment uses them; a missing handle stands for the `smooth` tangent
+a third of the segment long, so turning a `smooth`, `linear` or `ease` key into `bezier`
+(`Track::make_bezier`) doesn't change its curve. The `out` handle's `dt` is clamped to
+0…h and the next key's `in` to −h…0 (h = segment length); if together they exceed h, both
+shrink by the same factor, keeping their slopes, so time never runs backwards. The value is
+found by bisecting the curve's time. Other modes ignore stored handles; choosing one
+clears that segment's handles. The camera position has no handles (its path is spatial):
+`bezier` acts as `smooth` there.
 
-**Angles** (`yaw`, `roll`, `sun.azimuth`) take the shorter way round: before interpolating,
+Before the first key a track holds the first value; after the last key it holds the last.
+
+**Angles** (`yaw`, `roll`, `sun.azimuth`, prop yaw) take the shorter way round: before interpolating,
 each key is unwrapped against the previous one (350° → 10° goes through 360°/0°); a
-difference of exactly 180° goes the positive way. Results are normalised: yaw and azimuth
-to 0–360°, roll to −180…180°. `pitch` and `sun.altitude` are not wrapped (they are clamped
+difference of exactly 180° goes the positive way. Results are normalised: yaw, prop yaw
+and azimuth to 0–360°, roll to −180…180°. `pitch` and `sun.altitude` are not wrapped (they are clamped
 ranges). Vector tracks other than position (`look_at`, `fog.color`) interpolate each
 component on its own.
 
@@ -196,7 +236,7 @@ task 9b), not from the header.
 
 | Left (property list) | Right (keys) |
 |---|---|
-| Groups Camera / Sun / Sky / Fog, collapsible | Time ruler with frame ticks, in/out shading, the playhead |
+| Groups Camera / Sun / Sky / Clouds / Fog / Water, collapsible (Clouds: height and offsets, M12; Water: M13) | Time ruler with frame ticks, in/out shading, the playhead |
 | Per property: **stopwatch** (turns the track on; turning it off asks before it deletes the keys), the value at the playhead (drag or type), ◀ ◆ ▶ (previous key, add/remove key here, next key) | A diamond per key; its shape shows the mode (step ■, linear ◆, smooth ●, ease ⧗) |
 | Group rows show a combined key row (keys of any child) | Horizontal scroll = pan, Cmd/Ctrl + scroll = zoom (vertical scroll scrolls the property list, which doesn't fit the panel; decided while building task 5a) |
 
@@ -276,9 +316,26 @@ frame guide shows around the output (task 8; since M9 task 6 the canvas, always 
 
 - **Path tracer:** the per-pixel seed mixes in `frame` so each frame has its own noise
   (built; frame 0 keeps the still seed).
-  Each frame accumulates to the job's spp from a reset. With Denoise on, OIDN runs per
-  frame on the denoise worker while the next frame traces. No temporal denoising or motion
-  blur in M7.
+  Each frame accumulates to the job's spp from a reset (since M20 the spp at that frame
+  when `engine.spp` is keyed, `JobSpec::spp_at`). Material override values are resolved
+  per frame too: when a frame's overrides differ from the last frame's, the job pauses for
+  one step so the app can rebuild the material map before the frame traces
+  (`JobRunner::materials`). With Denoise on, OIDN runs per
+  frame on the denoise worker while the next frame traces; with Temporal on (M20 task 5) each
+denoised frame is then blended with the last (path-tracer.md → "Temporal denoising"). Motion
+  blur (M11 task 8, ADR 0025): with `[output] shutter_angle` above 0 (Video projects,
+  default 180°), the app evaluates the timeline at `SHUTTER_SAMPLES` (8) times spread over
+  `shutter_angle / 360` of a frame, centred on the frame's time (`playback::shutter`,
+  `JobSpec::shutter_at`), and passes those cameras in `FrameInput::shutter`. Each path
+  sample picks a random time and interpolates the camera linearly between the two nearest
+  snapshots (eye and basis; lens, field of view and the rest come from the frame's scene).
+  Only the camera moves; snapshots that are all the same are ignored, so frames without
+  camera motion are exactly as before.
+- **Follow camera** (M22 task 2, `[output] follow_camera`, the Deliver page's toggle): the
+  job waits before a frame whose camera chunk isn't the detail area's centre until the
+  world has moved there (`JobRunner::next_area`, `set_area`), so a long camera path stays in
+  loaded terrain; off, the job keeps the area it started with. Details:
+  [app.md → Re-centring](app.md).
 - **Shader packs:** before the first frame, the 16 warm-up frames run at that frame's
   scene and time. After that, each output frame is exactly one pack frame. When `frame` is
   the previous frame plus one, the engine keeps its previous-frame matrices and camera
@@ -294,16 +351,19 @@ frame guide shows around the output (task 8; since M9 task 6 the canvas, always 
 | Setting | Values (default) |
 |---|---|
 | Resolution | 1280×720, 1920×1080 (default), 2560×1440, 3840×2160, custom (each side 16 to the device's `max_texture_dimension_2d`); "Viewport size" for stills |
-| Format | PNG sequence; MP4 H.264; MP4 H.265; MOV ProRes 422 HQ |
+| Format | PNG sequence; PNG 16-bit, JPEG and EXR sequences (M15 task 1); MP4 H.264; MP4 H.265; MOV ProRes 422 HQ |
 | Quality | Slider per codec: H.264/H.265 CRF 0–51 (18 / 22); ProRes fixed (hidden) |
 | Keep frames | Video only: keep the PNG frames after encoding (off) |
+| Shutter | Video only, path tracer: motion blur shutter angle 0–360° (180°; 0 = off), on the Inspector's Render tab (M11) |
 
 - Frames render offscreen at the output resolution: the engines already size their output
   from `FrameInput::resolution`, so a job renders through the same engine instances as the
   viewport (no second copy of the world on the GPU). Frames are read back tonemapped
-  (8-bit sRGB, as Save PNG does).
+  (8-bit sRGB, as Save PNG does); 16-bit PNG and EXR frames from the path tracer read its
+  radiance instead (M15, ADR 0030; the preview and shader packs convert their 8-bit image).
 - **PNG sequence:** `<folder>/<name>_0001.png` (4 digits, more when needed; numbered from
-  the frame index + 1). 16-bit PNG and EXR are out of scope.
+  the frame index + 1); the other image sequences name their files the same way with their
+  extension (`.png`, `.jpg`, `.exr`). Video formats encode from 8-bit PNG frames.
 - **Save PNG…** gains an option to render at the output resolution instead of the viewport
   size. Built differently (task 8, agreed with the maintainer): a **Render size** setting
   (Output, the default, or Viewport) makes the viewport's engines render at the output
@@ -314,24 +374,42 @@ frame guide shows around the output (task 8; since M9 task 6 the canvas, always 
 
 ### Video encoding (ffmpeg)
 
-- Aktis doesn't bundle or link ffmpeg. It uses the user's own copy: `ffmpeg` on `PATH`, or
-  an executable chosen in Settings (saved in `app.ron`). It runs `ffmpeg -version` to check
-  it. Without ffmpeg, video formats are greyed out with a hint on how to install it, and
-  PNG sequences still work.
+- **Which ffmpeg** (ADR 0018, ADR 0024): an executable chosen in Settings (saved in
+  `app.ron`), else the one **shipped next to `aktis`** in releases (a small LGPL build,
+  `scripts/build-ffmpeg.sh`), else `ffmpeg` on `PATH` or in the usual install folders. Aktis
+  never links ffmpeg; it runs it as a separate process. It runs `ffmpeg -version` and
+  `ffmpeg -encoders` to check it. Without ffmpeg (a `cargo run` build with none installed),
+  video formats are greyed out with a hint on how to install it, and PNG sequences still
+  work. A format the ffmpeg has no encoder for is greyed out ("Not in this ffmpeg"); with a transparent background (M12) so are H.264 and H.265 ("No transparency").
 - **Frames first:** video jobs always write PNG frames to `<name>_frames/` next to the
   output file, then run ffmpeg once over the sequence as a child process
   (`std::process::Command`, no shell). Afterwards the frames are deleted unless Keep frames
   is on. This makes jobs resumable and an encode failure cheap: "Encode again" reuses the
   frames. Cost: ~3–6 MB of temporary disk per 1080p frame.
 
-| Preset | ffmpeg arguments (after `-framerate <fps> -i <name>_frames/<name>_%04d.png`) |
-|---|---|
-| MP4 H.264 | `-c:v libx264 -crf <q> -preset slow -pix_fmt yuv420p -movflags +faststart` |
-| MP4 H.265 | `-c:v libx265 -crf <q> -preset medium -pix_fmt yuv420p -tag:v hvc1 -movflags +faststart` |
-| MOV ProRes 422 HQ | `-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le` |
+Each preset uses the first encoder the ffmpeg has, in this order (`ffmpeg::Codec::choose`):
+
+| Preset | Encoder | ffmpeg arguments (after `-framerate <fps> -i <name>_frames/<name>_%04d.png`) |
+|---|---|---|
+| MP4 H.264 | `libx264` (GPL builds, e.g. Homebrew's) | `-c:v libx264 -crf <q> -preset slow -pix_fmt yuv420p -movflags +faststart` |
+| | `h264_videotoolbox` (bundled, macOS) | `-c:v h264_videotoolbox -b:v <rate> -allow_sw 1 -profile:v high -pix_fmt yuv420p -movflags +faststart` |
+| | `h264_mf` (bundled, Windows) | `-c:v h264_mf -b:v <rate> -pix_fmt nv12 -movflags +faststart` |
+| MP4 H.265 | `libx265` | `-c:v libx265 -crf <q> -preset medium -pix_fmt yuv420p -tag:v hvc1 -movflags +faststart` |
+| | `hevc_videotoolbox` | `-c:v hevc_videotoolbox -b:v <rate> -allow_sw 1 -profile:v main -pix_fmt yuv420p -tag:v hvc1 -movflags +faststart` |
+| | `hevc_mf` | `-c:v hevc_mf -b:v <rate> -pix_fmt nv12 -tag:v hvc1 -movflags +faststart` |
+| MOV ProRes 422 HQ | `prores_ks` (every build) | `-c:v prores_ks -profile:v 3 -pix_fmt yuv422p10le` |
+| | with a transparent background (M12, `EncodeInput::alpha`) | `-c:v prores_ks -profile:v 4 -pix_fmt yuva444p10le -alpha_bits 16` (ProRes 4444 with alpha) |
+
+`<rate>` (`ffmpeg::bitrate_kbps`): the system encoders have no CRF, so the Quality (CRF)
+setting becomes a bitrate. It is 0.1 bit per pixel at CRF 23, doubling every 6 steps lower
+(as x264's output size roughly does), times width × height × fps, 60 % of that for H.265,
+and at least 100 kbit/s. Examples at 1080p30: CRF 18 → 11.1 Mbit/s (H.264), CRF 22 → 4.2
+Mbit/s (H.265), CRF 28 → 3.5 Mbit/s (H.264). The frame size is read from the first frame's
+PNG header. `-allow_sw 1` lets VideoToolbox fall back to its software encoder on Macs
+without a hardware one. On Windows, `hevc_mf` needs a GPU with an HEVC encoder or
+Microsoft's HEVC Video Extensions; without one the encode fails with ffmpeg's message.
 
 No audio. ffmpeg's stderr goes to the log, and its last lines show in the job on failure.
-An ffmpeg build without the codec fails with that message.
 
 Built (task 10, maintainer, all defaults), with these additions to the table: every preset
 also gets `-hide_banner -nostdin -nostats -loglevel warning -y` (the save dialog already
@@ -406,7 +484,8 @@ Denoising adds no wall time: OIDN works on a frame while the next one traces; on
 last frame waits for it. A 10-second 1080p animation (300 frames) therefore takes about 3 s
 with the preview, 5 s with a shader pack and 33 minutes with the path tracer at 256 spp.
 
-Encoding the 30 preview frames (1080p) with the user's ffmpeg 9.1 (Homebrew):
+Encoding the 30 preview frames (1080p) with the user's ffmpeg 9.1 (Homebrew, x264/x265;
+measured before ADR 0024, the bundled VideoToolbox build isn't benchmarked yet):
 
 | Preset | Time | Size |
 |---|---|---|
@@ -434,13 +513,17 @@ about 50 ms of GPU work (76 ms worst case above) without changing throughput.
 
 ## Open questions
 
-- Should the timeline also animate animated block textures (`.mcmeta` frames, water and lava
-  flow) in later milestones? (Default: later, as an assets + render task, driven by
-  `FrameClock::time`.)
-- Motion blur and temporal denoising for the path tracer? (Default: after M7. Motion blur
-  as sub-frame camera samples, which `FrameClock` already allows.)
-- Graph editor (value curves) and Bézier handles? (Default: after M7, if `smooth`/`ease`
-  turn out to be too limited.)
+- ~~Should the timeline also animate animated block textures?~~ Built in M20 task 2.
+- Animated textures change on whole ticks like the game, so at 30 or 60 fps some frames
+  repeat and interpolated textures step. (Default: keep the game's timing; blend by
+  fractional ticks if renders look jerky.)
+- ~~Temporal denoising for the path tracer?~~ Built in M20 task 5 (ADR 0045).
+- Motion blur moves only the camera: moving sun, fog or other animated values stay at the
+  frame's value. (Default: keep it; snapshot more of the scene if renders need it.)
+- ~~Graph editor (value curves) and Bézier handles?~~ Built in M20 task 1 (ADR 0044).
+- Is the bundled ffmpeg's bitrate mapping right (ADR 0024)? Compare VideoToolbox / Media
+  Foundation at the mapped bitrate with x264 at the same CRF on real renders. (Default: keep
+  0.1 bit per pixel at CRF 23 until a comparison says otherwise.)
 - Pipe frames straight into ffmpeg to skip the temporary PNGs? (Default: no, resume and
   re-encoding are worth the disk space.)
 - ~~Shader-pack warm-up per job vs per jump~~: answered in task 11 — 16 warm-up frames are

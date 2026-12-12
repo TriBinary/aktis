@@ -9,7 +9,9 @@
 | Windows | 10/11 | Visual Studio Build Tools (C++ workload) |
 | Minecraft Java Edition | any recent | Needed at runtime for vanilla assets |
 | CMake + Python 3 | any recent | For `shaderc` (glslang built from source), a dependency of `aktis-sp` and so of every build of the app since M5 task 3; the first build takes ~1.5 min longer |
-| Intel Open Image Denoise | 2.5.1 | Optional: only for the `denoise` feature (see "Denoiser" below); `curl` and `tar`/`unzip` to fetch it |
+| Python 3 + Pillow | any recent | Only to regenerate the app icons (`scripts/make-icons.sh`, macOS; see `ci-and-release.md` → "App icon") |
+| Intel Open Image Denoise | 2.5.1 | Nothing to install: the first build downloads it (~50 MB, needs network and the system's `curl` and `tar`; see "Denoiser" below) |
+| ffmpeg | any | Optional, for video export in `cargo run` builds (releases ship their own; see "Video export" below) |
 
 IDE: RustRover (JetBrains) or any editor with rust-analyzer.
 
@@ -39,31 +41,52 @@ cargo run --release -- --jar "$P/libraries/com/mojang/minecraft/26.3/minecraft-2
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
-## Denoiser (optional, feature `denoise`)
+The `cargo doc` step fails on doc-comment mistakes such as a bare `<placeholder>` (read as an
+unclosed HTML tag); put such text in backticks (`CLAUDE.md` §7).
 
-The path tracer's denoiser uses Intel Open Image Denoise, a native library (ADR 0011). A
-plain `cargo build` leaves it out. To build with it, fetch the pinned official package
-(macOS arm64/x86_64, Windows x64; ~50 MB, checked against its SHA-256, into the git-ignored
-`.oidn/`) and point `OIDN_DIR` at it:
+## Denoiser (feature `denoise`, on by default)
+
+The path tracer's denoiser uses Intel Open Image Denoise, a native library (ADR 0011, ADR 0024).
+It is a default feature, and nothing has to be installed. `.cargo/config.toml` points
+`OIDN_DIR` at the git-ignored `.oidn/auto`. On the first build, `crates/aktis-pt/build.rs`
+downloads the pinned official package for the target there (macOS arm64/x86_64, Windows x64,
+Linux x86_64; ~50 MB), checks its SHA-256 and extracts it. Later builds reuse it.
+`cargo run` and `cargo test` find the libraries: on macOS and Linux through an rpath, on
+Windows because the DLLs are copied next to the binaries.
+
+| To… | Do |
+|---|---|
+| Build offline or without the denoiser | `cargo build --no-default-features` (also `cargo test --workspace --no-default-features`) |
+| Use another OIDN 2.5.x | set `OIDN_DIR` to its folder (e.g. `export OIDN_DIR="$PWD/$(scripts/fetch-oidn.sh)"`); an `OIDN_DIR` in the environment wins over `.cargo/config.toml` |
+| Use a system OIDN (pkg-config; Homebrew `open-image-denoise`, Linux packages, Linux arm64) | set `OIDN_DIR` to an empty value |
+| Fetch again | delete `.oidn/` |
+
+With `RUST_LOG=info` the app logs `denoiser: Open Image Denoise 2.5.1 (CPU)` at start-up when
+the library loads.
+
+## DX12 shader compiler (Windows)
+
+On Windows targets, `crates/aktis-render/build.rs` downloads Microsoft's DXC (`v1.9.2609`,
+~31 MB archive, SHA-256 checked) into the git-ignored `.dxc/auto` on the first build and copies
+`dxcompiler.dll` next to the binaries, so `cargo run` and `cargo test` compile DX12 shaders
+with DXC (ADR 0055). Without it (offline, or the download failed: the build warns) wgpu uses
+FXC, which takes many minutes on the path tracer. To fetch again, delete `.dxc/`.
+
+## Video export (ffmpeg)
+
+Releases ship a small LGPL ffmpeg next to `aktis` (ADR 0024). A `cargo run` build has no
+bundled one and uses an ffmpeg on `PATH` (e.g. Homebrew's), or one chosen in the Output
+section. To use the same ffmpeg the releases ship, build it once (FFmpeg 9.1 from source,
+~3 minutes on Apple Silicon; into the git-ignored `.ffmpeg/`) and choose it, or copy it next
+to `target/debug/aktis`:
 
 ```sh
-export OIDN_DIR="$PWD/$(scripts/fetch-oidn.sh)"
-cargo run --release --features denoise
-cargo test --workspace --features aktis-pt/denoise,aktis-app/denoise
+scripts/build-ffmpeg.sh             # prints the folder holding ffmpeg
 ```
 
-On Windows, run the script from Git Bash, then in PowerShell:
-
-```powershell
-$env:OIDN_DIR = "$PWD\.oidn\oidn-2.5.1.x64.windows"
-$env:PATH = "$env:OIDN_DIR\bin;$env:PATH"   # the DLLs must be on PATH for cargo run/test
-cargo run --release --features denoise
-```
-
-On macOS the build adds an rpath to `$OIDN_DIR/lib`, so nothing else is needed. A system
-OIDN found by pkg-config (e.g. Homebrew `open-image-denoise`, Linux packages) works without
-`OIDN_DIR`. With `RUST_LOG=info` the app logs `denoiser: Open Image Denoise 2.5.1 (CPU)` at
-start-up when the library loads.
-
+On Windows the script runs in an MSYS2 MINGW64 shell with `make diffutils tar xz curl
+mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm mingw-w64-x86_64-zlib mingw-w64-x86_64-pkgconf`
+installed. To package a macOS build yourself, see `ci-and-release.md` → "macOS app bundle".

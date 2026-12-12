@@ -2,6 +2,7 @@
 //! render queue), jobs and video encoding.
 
 use super::*;
+use crate::strings::{fill, tr};
 
 impl AktisApp {
     /// The camera-path overlay: only with the Preview engine selected and the Timeline tab
@@ -51,6 +52,10 @@ impl AktisApp {
                     self.finish_encode(id, result);
                 }
             }
+        }
+        // A Follow camera job's next frame needs the area moved first (M22 task 2).
+        if let Some((frame, chunk)) = self.session.job.as_ref().and_then(|j| j.next_area()) {
+            self.follow_job_camera(frame, chunk, ctx);
         }
         if let Some(job) = &mut self.session.job {
             let mut engines = JobEngines {
@@ -137,11 +142,17 @@ impl AktisApp {
                 let why = self
                     .error
                     .clone()
-                    .unwrap_or_else(|| "loading the world failed".to_owned());
+                    .unwrap_or_else(|| tr().loading_the_world_failed.to_owned());
                 self.queue_loading = None;
                 return self.fail_queued(id, why);
             }
-            self.start_queue_load(request.clone());
+            // The job's keyed camera at its in point (M20 task 4).
+            let keyed = self.keyed_camera_position(
+                &project.timeline,
+                &project.scene,
+                project.timeline.in_point,
+            );
+            self.start_queue_load(request.clone(), keyed);
             self.queue_loading = Some(request);
             return;
         }
@@ -156,29 +167,52 @@ impl AktisApp {
         // The job's shader pack: built for this world before rendering.
         if project.engine.kind == EngineChoice::ShaderPack {
             let Some(pack) = project.engine.shader_pack.clone() else {
-                return self.fail_queued(id, "The job names no shader pack.".to_owned());
+                return self.fail_queued(id, tr().the_job_names_no_shader_pack.to_owned());
             };
-            self.queue_pack = Some(pack.clone());
+            let options = project
+                .engine
+                .shader_options
+                .get(&crate::packs::pack_name(&pack))
+                .cloned()
+                .unwrap_or_default();
+            self.queue_pack = Some((pack.clone(), options.clone()));
             match self
                 .session
                 .shader_packs
-                .ready_for(&pack, self.session.world_version)
+                .ready_for(&pack, &options, self.session.world_version)
             {
                 None => return,
-                Some(Err(e)) => return self.fail_queued(id, format!("shader pack: {e}")),
+                Some(Err(e)) => {
+                    return self.fail_queued(id, fill(tr().shader_pack_2, &[("e", &e)]));
+                }
                 Some(Ok(())) => {}
             }
         }
         let max = self.session.gpu.device.limits().max_texture_dimension_2d;
-        let spec = match entry.spec(max) {
+        let mut spec = match entry.spec(max) {
             Ok(spec) => spec,
             Err(e) => return self.fail_queued(id, e),
         };
+        // Path-traced frames dump into the project folder and continue from their dumps.
+        if spec.engine == EngineChoice::PathTracer
+            && let Some(root) = self.project_root()
+        {
+            spec.dumps = Some(crate::dumps::DumpPlan::new(
+                &root,
+                &project,
+                entry.project.clone(),
+                spec.size,
+                project.engine.dump_every,
+            ));
+        }
         // A video's `<name>_frames/` folder doesn't exist before its first run.
         if let JobTarget::Sequence { dir, .. } = &spec.target
             && let Err(e) = std::fs::create_dir_all(dir)
         {
-            return self.fail_queued(id, format!("can't create {}: {e}", dir.display()));
+            return self.fail_queued(
+                id,
+                fill(tr().can_t_create, &[("dir", &dir.display()), ("e", &e)]),
+            );
         }
         if let Some(e) = self.queue.get_mut(id) {
             e.replace = false;
@@ -191,6 +225,7 @@ impl AktisApp {
             pt: &mut self.session.path_tracer,
             sp: &mut self.session.shader_packs.engine,
         };
+        self.follow_asked = None;
         self.session.job = Some(JobRunner::start(spec, &mut engines));
         self.session.viewport.invalidate();
         ctx.request_repaint();
@@ -206,13 +241,22 @@ impl AktisApp {
         };
         let (Some(video), JobTarget::Sequence { dir, name }) = (entry.video.clone(), &spec.target)
         else {
-            return self.fail_queued(id, "The job has no video to encode.".to_owned());
+            return self.fail_queued(id, tr().the_job_has_no_video_to.to_owned());
         };
         if !project.output.format.is_video() {
-            return self.fail_queued(id, "The job's format isn't a video.".to_owned());
+            return self.fail_queued(id, tr().the_job_s_format_isn_t.to_owned());
         }
-        let ffmpeg = match &self.ffmpeg {
-            Ok(f) => f.path.clone(),
+        let (ffmpeg, codec) = match &self.ffmpeg {
+            Ok(f) => match f.codec(project.output.format) {
+                Some(codec) => (f.path.clone(), codec),
+                None => {
+                    let why = fill(
+                        tr().the_ffmpeg_in_use_can_t,
+                        &[("format", &project.output.format.label())],
+                    );
+                    return self.fail_queued(id, why);
+                }
+            },
             Err(e) => {
                 let why = format!("{e}. {}", ffmpeg::install_hint());
                 return self.fail_queued(id, why);
@@ -226,20 +270,30 @@ impl AktisApp {
         if missing > 0 {
             return self.fail_queued(
                 id,
-                format!(
-                    "{missing} frame(s) missing in {}; Run again renders them.",
-                    dir.display()
+                fill(
+                    tr().frame_s_missing_in_run_again,
+                    &[("missing", &missing), ("dir", &dir.display())],
                 ),
             );
         }
+        let first = spec.path(spec.frames.start);
+        let dims = ::image::ImageReader::open(&first)
+            .map_err(::image::ImageError::IoError)
+            .and_then(|r| r.into_dimensions());
+        let size = match dims {
+            Ok((w, h)) => [w, h],
+            Err(e) => return self.fail_queued(id, format!("{}: {e}", first.display())),
+        };
         let input = ffmpeg::EncodeInput {
-            format: project.output.format,
+            codec,
             quality: project.output.quality,
             fps: project.timeline.fps,
+            size,
             pattern: crate::job::frame_pattern(dir, name, spec.frames.end.saturating_sub(1)),
             start_number: u64::from(spec.frames.start) + 1,
             frames: spec.frame_count(),
             output: video,
+            alpha: spec.scene.sky.transparent,
         };
         match Encoder::spawn(&ffmpeg, &input) {
             Ok(encoder) => {
@@ -284,8 +338,9 @@ impl AktisApp {
             e.status = QueueStatus::Done;
         }
     }
-    /// Loads a job's world, keeping the editor's camera.
-    pub(in crate::app) fn start_queue_load(&mut self, request: LoadRequest) {
+    /// Loads a job's world, keeping the editor's camera; `keyed` is where the job's keyed
+    /// camera starts (a Spawn world loads around it).
+    pub(in crate::app) fn start_queue_load(&mut self, request: LoadRequest, keyed: Option<Vec3>) {
         let from_panel = self.session.world.as_ref().is_none_or(|w| w.from_panel);
         let reuse = self
             .session
@@ -294,7 +349,7 @@ impl AktisApp {
             .filter(|w| w.request.same_blocks(&request))
             .map(|w| w.blocks.clone());
         let camera = Some(self.scene.camera.clone());
-        self.start_load(request, from_panel, camera, reuse);
+        self.start_load_at(request, from_panel, camera, reuse, keyed);
     }
     /// Marks job `id` failed; the queue goes on with the next one.
     pub(in crate::app) fn fail_queued(&mut self, id: u64, message: String) {
@@ -339,7 +394,8 @@ impl AktisApp {
             let shown = self.session.world.as_ref().map(|w| &w.request);
             let loading = self.session.load.as_ref().map(|l| &l.request);
             if loading != Some(&request) && queue::needs_load(&request, shown) {
-                self.start_queue_load(request);
+                let keyed = self.keyed_camera_position(&self.timeline, &self.scene, self.playhead);
+                self.start_queue_load(request, keyed);
             }
         }
         self.session.viewport.invalidate();
@@ -407,8 +463,10 @@ impl AktisApp {
                     Some(std::fs::create_dir_all(&dest))
                 };
                 if let Some(Err(e)) = made {
-                    self.project_notes =
-                        vec![(true, format!("can't create {}: {e}", dest.display()))];
+                    self.project_notes = vec![(
+                        true,
+                        fill(tr().can_t_create_2, &[("dest", &dest.display()), ("e", &e)]),
+                    )];
                     return;
                 }
                 if format.is_video() {
@@ -437,7 +495,7 @@ impl AktisApp {
             JobKind::Animation if format.is_video() => {
                 let ext = format.extension();
                 let mut dialog = rfd::FileDialog::new()
-                    .set_title("Save video")
+                    .set_title(tr().save_video)
                     .add_filter(format.label(), &[ext])
                     .set_file_name(format!("{name}.{ext}"));
                 if let Some(dir) = self.output.path.as_ref().and_then(|p| p.parent()) {
@@ -466,7 +524,7 @@ impl AktisApp {
                 }
             }
             JobKind::Animation => {
-                let mut dialog = rfd::FileDialog::new().set_title("Folder for the frames");
+                let mut dialog = rfd::FileDialog::new().set_title(tr().folder_for_the_frames);
                 if let Some(dir) = self.output.path.as_ref().filter(|p| p.is_dir()) {
                     dialog = dialog.set_directory(dir);
                 }
@@ -480,13 +538,16 @@ impl AktisApp {
                 }
             }
             JobKind::Still => {
+                // The image sequence's format, else PNG (M15).
+                let still = format.frames();
+                let ext = still.extension();
                 let picked = rfd::FileDialog::new()
-                    .set_title("Save still")
-                    .add_filter("PNG image", &["png"])
-                    .set_file_name(format!("{name}_{:04}.png", frame + 1))
+                    .set_title(tr().save_still)
+                    .add_filter(still.label(), &[ext])
+                    .set_file_name(format!("{name}_{:04}.{ext}", frame + 1))
                     .save_file();
                 let Some(path) = picked else { return };
-                JobTarget::File(with_png_extension(path))
+                JobTarget::File(with_extension(path, ext))
             }
         };
         let project = self.job_snapshot();
@@ -519,6 +580,7 @@ impl AktisApp {
                 target: add.target,
                 video: add.video,
                 replace,
+                history: false,
             },
         ) {
             Ok(_) => log::info!("render queue: job added"),
@@ -530,28 +592,36 @@ impl AktisApp {
         let Some(add) = &self.queue_add else { return };
         let count = add.existing;
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("replace_frames")).show(ctx, |ui| {
+        let modal = theme::modal(ctx, egui::Id::unique("replace_frames")).show(ctx, |ui| {
             ui.set_max_width(400.0);
-            ui.heading(format!(
-                "{count} frame{} already there",
-                if count == 1 { " is" } else { "s are" }
-            ));
+            ui.heading(if count == 1 {
+                tr().one_frame_already_there.to_owned()
+            } else {
+                fill(tr().frames_already_there, &[("count", &count)])
+            });
             if let JobTarget::Sequence { dir, name } = &add.target {
-                ui.label(format!(
-                    "{} has files named {name}_####.png.",
-                    dir.display()
+                ui.label(fill(
+                    tr().has_files_named_png,
+                    &[("dir", &dir.display()), ("name", name)],
                 ));
             }
-            ui.label("Replace renders every frame again; Keep renders only the missing ones.");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Replace").clicked() {
+                if ui
+                    .add(theme::primary(tr().replace))
+                    .on_hover_text(tr().render_every_frame)
+                    .clicked()
+                {
                     answer = Some(Some(true));
                 }
-                if ui.button("Keep").clicked() {
+                if ui
+                    .button(tr().keep)
+                    .on_hover_text(tr().render_only_missing_frames)
+                    .clicked()
+                {
                     answer = Some(Some(false));
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr().cancel).clicked() {
                     answer = Some(None);
                 }
             });
@@ -572,20 +642,15 @@ impl AktisApp {
         ui.horizontal(|ui| {
             let empty_range = self.timeline.frame_range().is_empty();
             if ui
-                .add_enabled(!empty_range, egui::Button::new("Add animation…"))
-                .on_hover_text(
-                    "Queues a snapshot of the project: frames in to out as PNG files in a folder.",
-                )
-                .on_disabled_hover_text("In and out are the same: there are no frames to render.")
+                .add_enabled(!empty_range, egui::Button::new(tr().add_animation))
+                .on_disabled_hover_text(tr().no_frames_between_in_and_out)
                 .clicked()
             {
                 self.add_job(JobKind::Animation);
             }
             if ui
-                .button("Add still…")
-                .on_hover_text(
-                    "Queues a snapshot of the project: the frame at the playhead as one PNG.",
-                )
+                .button(tr().add_still)
+                .on_hover_text(tr().the_frame_at_the_playhead)
                 .clicked()
             {
                 self.add_job(JobKind::Still);
@@ -593,8 +658,8 @@ impl AktisApp {
             ui.separator();
             if self.queue_running {
                 if ui
-                    .button("Cancel")
-                    .on_hover_text("Stops the running job and the queue; frames written stay.")
+                    .button(tr().cancel)
+                    .on_hover_text(tr().written_frames_stay)
                     .clicked()
                 {
                     self.cancel_queue();
@@ -602,14 +667,11 @@ impl AktisApp {
             } else {
                 let can_start = self.queue.next_waiting().is_some() && self.session.load.is_none();
                 if ui
-                    .add_enabled(can_start, egui::Button::new("Start"))
-                    .on_hover_text(
-                        "Renders the queued jobs from the top, loading their worlds as needed.",
-                    )
+                    .add_enabled(can_start, theme::primary(tr().start))
                     .on_disabled_hover_text(if self.session.load.is_some() {
-                        "Wait for the load to finish."
+                        tr().loading
                     } else {
-                        "No queued jobs."
+                        tr().no_jobs
                     })
                     .clicked()
                 {
@@ -621,14 +683,14 @@ impl AktisApp {
                 .jobs
                 .iter()
                 .any(|j| j.status == QueueStatus::Done)
-                && ui.button("Clear finished").clicked()
+                && ui.button(tr().clear_finished).clicked()
             {
                 self.queue.clear_finished();
             }
         });
-        ui.separator();
+        theme::rule(ui);
         if self.queue.jobs.is_empty() {
-            ui.weak("No jobs yet. Add the project as an animation or a still, then press Start.");
+            ui.weak(tr().no_jobs);
             return;
         }
         enum Action {
@@ -647,21 +709,27 @@ impl AktisApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             egui::Grid::new("render_queue")
                 .num_columns(8)
-                .striped(true)
-                .spacing([12.0, 4.0])
+                .spacing([16.0, 6.0])
                 .show(ui, |ui| {
                     for h in [
-                        "Name", "Kind", "Frames", "Engine", "Size", "Output", "Status", "",
+                        tr().name,
+                        tr().kind,
+                        tr().frames,
+                        tr().engine,
+                        tr().size,
+                        tr().output,
+                        tr().status,
+                        "",
                     ] {
-                        ui.strong(h);
+                        ui.label(egui::RichText::new(h).color(theme::DIM));
                     }
                     ui.end_row();
                     let last = self.queue.jobs.len().saturating_sub(1);
                     for (i, job) in self.queue.jobs.iter().enumerate() {
                         ui.label(&job.name);
                         ui.label(match job.kind {
-                            JobKind::Animation => "Animation",
-                            JobKind::Still => "Still",
+                            JobKind::Animation => tr().animation,
+                            JobKind::Still => tr().still,
                         });
                         ui.label(match job.kind {
                             JobKind::Animation if !job.frames.is_empty() => format!(
@@ -671,7 +739,9 @@ impl AktisApp {
                                 job.frames.len()
                             ),
                             JobKind::Animation => "none".to_owned(),
-                            JobKind::Still => format!("frame {}", job.still_frame + 1),
+                            JobKind::Still => {
+                                fill(tr().frame, &[("still_frame", &(job.still_frame + 1))])
+                            }
                         });
                         ui.label(queue::engine_label(job.engine));
                         ui.label(format!("{} × {}", job.size.0, job.size.1));
@@ -691,19 +761,24 @@ impl AktisApp {
                                 let (done, total) = (runner.done(), runner.total());
                                 let mut text = format!("{} · {done} / {total}", job.status.label());
                                 if let Some(eta) = runner.eta() {
-                                    text.push_str(&format!(
-                                        " · {} left",
-                                        crate::job::format_duration(eta)
+                                    text.push_str(&fill(
+                                        tr().sp_left,
+                                        &[("time", &(crate::job::format_duration(eta)))],
                                     ));
                                 }
                                 ui.add(
                                     egui::ProgressBar::new(done as f32 / total.max(1) as f32)
                                         .desired_width(240.0)
+                                        .fill(theme::LINE_STRONG)
+                                        .corner_radius(0.0)
                                         .text(text),
                                 )
-                                .on_hover_text(format!(
-                                    "{} elapsed",
-                                    crate::job::format_duration(runner.elapsed())
+                                .on_hover_text(fill(
+                                    tr().elapsed,
+                                    &[(
+                                        "elapsed",
+                                        &(crate::job::format_duration(runner.elapsed())),
+                                    )],
                                 ));
                             }
                             _ => {
@@ -713,10 +788,12 @@ impl AktisApp {
                                     | QueueStatus::Interrupted
                                         if job.frames_done > 0 =>
                                     {
-                                        format!(
-                                            "{} · {} written",
-                                            job.status.label(),
-                                            job.frames_done
+                                        fill(
+                                            tr().written,
+                                            &[
+                                                ("status", &job.status.label()),
+                                                ("frames_done", &job.frames_done),
+                                            ],
                                         )
                                     }
                                     s => s.label().to_owned(),
@@ -731,38 +808,34 @@ impl AktisApp {
                             let id = job.id;
                             let fixed = job.status.is_running();
                             if running && job.status == QueueStatus::Rendering {
-                                if ui.small_button("Pause").clicked() {
+                                if ui.small_button(tr().pause).clicked() {
                                     action = Some(Action::Pause);
                                 }
                             } else if running
                                 && job.status == QueueStatus::Paused
-                                && ui.small_button("Resume").clicked()
+                                && ui.small_button(tr().resume).clicked()
                             {
                                 action = Some(Action::Resume);
                             }
                             if ui
                                 .add_enabled(i > 0 && !fixed, egui::Button::new("⏶").small())
-                                .on_hover_text("Move up")
                                 .clicked()
                             {
                                 action = Some(Action::Up(id));
                             }
                             if ui
                                 .add_enabled(i < last && !fixed, egui::Button::new("⏷").small())
-                                .on_hover_text("Move down")
                                 .clicked()
                             {
                                 action = Some(Action::Down(id));
                             }
-                            if ui.small_button("Duplicate").clicked() {
+                            if ui.small_button(tr().duplicate).clicked() {
                                 action = Some(Action::Duplicate(id));
                             }
                             if job.status.is_finished()
                                 && ui
-                                    .small_button("Run again")
-                                    .on_hover_text(
-                                        "Queues it again; frames already on disk are skipped.",
-                                    )
+                                    .small_button(tr().run_again)
+                                    .on_hover_text(tr().skips_frames_on_disk)
                                     .clicked()
                             {
                                 action = Some(Action::Again(id));
@@ -772,24 +845,19 @@ impl AktisApp {
                                     job.status,
                                     QueueStatus::Failed(_) | QueueStatus::Cancelled
                                 )
-                                && ui
-                                    .small_button("Encode again")
-                                    .on_hover_text("Runs ffmpeg again over the frames on disk.")
-                                    .clicked()
+                                && ui.small_button(tr().encode_again).clicked()
                             {
                                 action = Some(Action::Encode(id));
                             }
                             if ui
-                                .add_enabled(!busy, egui::Button::new("Open as project").small())
-                                .on_hover_text(
-                                    "Loads this snapshot into the editor as an untitled project.",
-                                )
+                                .add_enabled(!busy, egui::Button::new(tr().open).small())
+                                .on_hover_text(tr().open_as_an_untitled_project)
                                 .clicked()
                             {
                                 action = Some(Action::Open(id));
                             }
                             if ui
-                                .add_enabled(!fixed, egui::Button::new("Remove").small())
+                                .add_enabled(!fixed, egui::Button::new(tr().remove).small())
                                 .clicked()
                             {
                                 action = Some(Action::Remove(id));
@@ -804,10 +872,7 @@ impl AktisApp {
             QueueStatus::Failed(e) => Some((&j.name, e)),
             _ => None,
         }) {
-            ui.colored_label(
-                egui::Color32::from_rgb(255, 120, 120),
-                format!("{name}: {e}"),
-            );
+            theme::error(ui, format!("{name}: {e}"));
         }
         match action {
             Some(Action::Up(id)) => self.queue.shift(id, -1),
@@ -840,7 +905,7 @@ impl AktisApp {
         let mut create = false;
         let mut cancel = false;
         let step = 1.0 / f64::from(self.timeline.fps.max(1));
-        egui::Window::new("Orbit")
+        egui::Window::new(tr().orbit)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -849,7 +914,7 @@ impl AktisApp {
                     .num_columns(2)
                     .spacing([8.0, 4.0])
                     .show(ui, |ui| {
-                        ui.label("Centre");
+                        ui.label(tr().centre);
                         ui.horizontal(|ui| {
                             for (axis, v) in ["x ", "y ", "z "].into_iter().zip([
                                 &mut orbit.center.x,
@@ -860,42 +925,40 @@ impl AktisApp {
                             }
                         });
                         ui.end_row();
-                        ui.label("Radius");
+                        ui.label(tr().radius);
                         ui.add(
                             egui::DragValue::new(&mut orbit.radius)
                                 .range(0.5..=10_000.0)
                                 .speed(0.1)
-                                .suffix(" blocks"),
+                                .suffix(tr().sp_blocks),
                         );
                         ui.end_row();
-                        ui.label("Height");
+                        ui.label(tr().height);
                         ui.add(
                             egui::DragValue::new(&mut orbit.height)
                                 .speed(0.1)
-                                .suffix(" blocks"),
+                                .suffix(tr().sp_blocks),
                         )
-                        .on_hover_text("Camera height above the centre");
+                        .on_hover_text(tr().above_the_centre);
                         ui.end_row();
-                        ui.label("Start angle");
+                        ui.label(tr().start_angle);
                         ui.add(
                             egui::DragValue::new(&mut orbit.start_angle)
                                 .range(0.0..=360.0)
                                 .speed(0.5)
                                 .suffix("°"),
                         )
-                        .on_hover_text("0° = south of the centre, 90° = west");
+                        .on_hover_text(tr().n_0_deg_south_90_deg_west);
                         ui.end_row();
-                        ui.label("Turns");
+                        ui.label(tr().turns);
                         ui.add(
                             egui::DragValue::new(&mut orbit.turns)
                                 .range(-100.0..=100.0)
                                 .speed(0.05),
                         )
-                        .on_hover_text(
-                            "Positive: clockwise seen from above; negative: counter-clockwise",
-                        );
+                        .on_hover_text("Positive = clockwise from above");
                         ui.end_row();
-                        ui.label("Start");
+                        ui.label(tr().start);
                         ui.add(
                             egui::DragValue::new(&mut orbit.start)
                                 .range(0.0..=crate::orbit::MAX_DURATION)
@@ -904,7 +967,7 @@ impl AktisApp {
                                 .max_decimals(3),
                         );
                         ui.end_row();
-                        ui.label("Duration");
+                        ui.label(tr().duration);
                         ui.add(
                             egui::DragValue::new(&mut orbit.duration)
                                 .range(step..=crate::orbit::MAX_DURATION)
@@ -914,15 +977,13 @@ impl AktisApp {
                         );
                         ui.end_row();
                     });
-                ui.weak(
-                    "Replaces Position and Look at keys from start to end. The timeline grows \
-                     if the orbit runs past its end.",
-                );
+                ui.weak(tr().replaces_camera_keys_in_this_range);
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     create = ui
-                        .add_enabled(orbit.is_valid(), egui::Button::new("Create"))
+                        .add_enabled(orbit.is_valid(), theme::primary(tr().create))
                         .clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    cancel = ui.button(tr().cancel).clicked();
                 });
             });
         if create {
@@ -950,6 +1011,10 @@ impl AktisApp {
             return;
         }
         let shown = self.shown_scene();
+        let mut spp = timeline_panel::EngineSpp {
+            value: self.session.path_tracer.settings.target_spp,
+            new_base: None,
+        };
         let response = timeline_panel::ui(
             ui,
             &mut self.timeline_panel,
@@ -957,9 +1022,13 @@ impl AktisApp {
             &mut self.scene,
             &mut self.playhead,
             &shown,
+            &mut spp,
             &mut self.playback,
             video,
         );
+        if let Some(n) = spp.new_base {
+            self.session.path_tracer.settings.target_spp = n;
+        }
         if response.playhead_moved {
             // Moving the playhead puts the camera back on the timeline.
             self.camera_override = CameraOverride::default();
@@ -970,6 +1039,18 @@ impl AktisApp {
         }
     }
     /// K: Play/Pause (Space is the fly camera's). Not while a text field has the keyboard.
+    /// Video projects: the path tracer's samples follow an animated `engine.spp` at the
+    /// playhead (M20 task 3). A running job sets its own per frame.
+    pub(in crate::app) fn sync_animated_spp(&mut self) {
+        if self.session.job.is_some() || self.mode != ProjectMode::Video {
+            return;
+        }
+        if let Some(n) = self.timeline.spp_at(self.playhead) {
+            let n = n.clamp(crate::pt_panel::SPP_RANGE.0, crate::pt_panel::SPP_RANGE.1);
+            self.session.path_tracer.settings.target_spp = n;
+        }
+    }
+
     /// The transport bar under the viewport (Video › Animate).
     pub(in crate::app) fn transport_ui(&mut self, ui: &mut egui::Ui) {
         let job = self.job_active();
@@ -990,10 +1071,10 @@ impl AktisApp {
     /// Camera moves at the bottom of the left panel (Video › Animate): helpers that write
     /// camera keys.
     pub(in crate::app) fn camera_moves_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Camera moves");
+        theme::section(ui, tr().camera_moves);
         if ui
-            .add_enabled(!self.job_active(), egui::Button::new("Orbit…"))
-            .on_hover_text("Camera keys around a circle, looking at its centre")
+            .add_enabled(!self.job_active(), egui::Button::new(tr().orbit_dots))
+            .on_hover_text(tr().circle_around_a_point)
             .clicked()
         {
             self.open_orbit_dialog();
@@ -1037,62 +1118,63 @@ impl AktisApp {
     }
     /// Format, quality and Keep frames for animation jobs, and the ffmpeg in use.
     pub(in crate::app) fn format_ui(&mut self, ui: &mut egui::Ui) {
-        let have_ffmpeg = self.ffmpeg.is_ok();
         let before = self.output.format;
-        egui::ComboBox::from_label("Format")
-            .selected_text(self.output.format.label())
-            .show_ui(ui, |ui| {
-                for f in OutputFormat::ALL {
-                    let enabled = !f.is_video() || have_ffmpeg;
-                    ui.add_enabled_ui(enabled, |ui| {
-                        ui.selectable_value(&mut self.output.format, f, f.label())
-                    })
-                    .response
-                    .on_disabled_hover_text("Needs ffmpeg (see below).");
-                }
-            })
-            .response
-            .on_hover_text("What animation jobs write (stills are always PNG).");
+        theme::row(ui, tr().format, |ui| {
+            egui::ComboBox::from_id_salt("output_format")
+                .selected_text(self.output.format.label())
+                .show_ui(ui, |ui| {
+                    for f in OutputFormat::ALL {
+                        let why = ffmpeg::unavailable(&self.ffmpeg, f, self.scene.sky.transparent);
+                        ui.add_enabled_ui(why.is_none(), |ui| {
+                            ui.selectable_value(&mut self.output.format, f, f.label())
+                        })
+                        .response
+                        .on_disabled_hover_text(why.unwrap_or_default());
+                    }
+                })
+                .response
+                .on_hover_text(tr().stills_are_always_png);
+        });
         if self.output.format != before {
             self.output.quality = self.output.format.default_quality();
         }
+        if self.scene.sky.transparent && !self.output.format.keeps_alpha() {
+            theme::row(ui, "", |ui| theme::warn(ui, tr().drops_transparency));
+        }
         if self.output.format.has_quality() {
-            ui.add(egui::Slider::new(&mut self.output.quality, 0..=51).text("Quality (CRF)"))
-                .on_hover_text("Lower is better and larger; 18 looks lossless for H.264.");
+            theme::row(ui, tr().crf, |ui| {
+                theme::slider(ui, egui::Slider::new(&mut self.output.quality, 0..=51))
+                    .on_hover_text("Lower = better. 18 looks lossless")
+            });
         }
         if self.output.format.is_video() {
-            ui.checkbox(&mut self.output.keep_frames, "Keep frames")
-                .on_hover_text("Keep the PNG frames next to the video after encoding.");
+            theme::row(ui, "", |ui| {
+                ui.checkbox(&mut self.output.keep_frames, tr().keep_frames)
+            });
         }
-        ui.horizontal_wrapped(|ui| {
+        theme::row(ui, "", |ui| {
+            ui.checkbox(&mut self.output.follow_camera, tr().follow_camera)
+        });
+        theme::row(ui, "ffmpeg", |ui| {
             match &self.ffmpeg {
                 Ok(f) => {
-                    ui.weak(format!("ffmpeg {}", f.version))
+                    ui.weak(&f.version)
                         .on_hover_text(f.path.display().to_string());
                 }
-                Err(e) => {
-                    ui.colored_label(ui.visuals().warn_fg_color, e)
-                        .on_hover_text(ffmpeg::install_hint());
+                Err(_) => {
+                    theme::warn(ui, tr().not_found).on_hover_text(ffmpeg::install_hint());
                 }
             }
             let mut changed = false;
-            if ui
-                .small_button("Choose…")
-                .on_hover_text("Pick the ffmpeg executable to use.")
-                .clicked()
+            if ui.small_button(tr().choose).clicked()
                 && let Some(path) = rfd::FileDialog::new()
-                    .set_title("Choose ffmpeg")
+                    .set_title(tr().choose_ffmpeg)
                     .pick_file()
             {
                 self.ffmpeg_choice = Some(path);
                 changed = true;
             }
-            if self.ffmpeg_choice.is_some()
-                && ui
-                    .small_button("Automatic")
-                    .on_hover_text("Search PATH and the usual install folders again.")
-                    .clicked()
-            {
+            if self.ffmpeg_choice.is_some() && ui.small_button(tr().auto).clicked() {
                 self.ffmpeg_choice = None;
                 changed = true;
             }
@@ -1100,7 +1182,8 @@ impl AktisApp {
                 self.ffmpeg = ffmpeg::find(self.ffmpeg_choice.as_deref());
             }
         });
-        if !have_ffmpeg {
+        if let Err(e) = &self.ffmpeg {
+            ui.weak(e.as_str());
             ui.weak(ffmpeg::install_hint());
         }
     }

@@ -3,7 +3,8 @@
 //! Chunk format handled (1.18+ with 26.x palettes):
 //! `{Status, sections: [{Y, block_states: {palette, data}}]}`. Palette entries may be a plain
 //! string id, `{"": id}` (a string wrapped inside a mixed list), `{id, properties}` (26.x) or
-//! `{Name, Properties}` (before 26.x).
+//! `{Name, Properties}` (before 26.x). 1.2–1.17 chunks (a `Level` compound) are converted
+//! to this layout first ([`crate::legacy`], M18 task 7).
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -13,7 +14,7 @@ use glam::IVec3;
 use rayon::prelude::*;
 use serde::Deserialize;
 
-use crate::{BlockGrid, BlockId, BlockState, Section, Selection, WorldError};
+use crate::{BlockGrid, BlockId, BlockState, ChunkSet, Section, Selection, WorldError};
 
 /// What happened to the chunks of a selection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -31,12 +32,14 @@ pub struct LoadStats {
     pub unlit: usize,
 }
 
+/// Reads the chunks of `selection` (only those in `only`, if given) into a grid.
 pub(crate) fn load(
     region_dir: &Path,
     selection: &Selection,
+    only: Option<&ChunkSet>,
     progress: impl FnMut(usize, usize),
 ) -> Result<(BlockGrid, LoadStats), WorldError> {
-    load_batched(region_dir, selection, BATCH, progress)
+    load_batched(region_dir, selection, only, BATCH, progress)
 }
 
 /// [`load`] with at most `batch` chunks parsed before they are merged (tests use small
@@ -44,12 +47,16 @@ pub(crate) fn load(
 fn load_batched(
     region_dir: &Path,
     selection: &Selection,
+    only: Option<&ChunkSet>,
     batch: usize,
     mut progress: impl FnMut(usize, usize),
 ) -> Result<(BlockGrid, LoadStats), WorldError> {
     // Group chunks by region file so each file is opened once.
     let mut by_region: BTreeMap<(i32, i32), Vec<(i32, i32)>> = BTreeMap::new();
-    for (cx, cz) in selection.chunks() {
+    let chunks = selection
+        .chunks()
+        .filter(|&c| only.is_none_or(|set| set.contains(c)));
+    for (cx, cz) in chunks {
         by_region
             .entry((cx.div_euclid(32), cz.div_euclid(32)))
             .or_default()
@@ -60,6 +67,7 @@ fn load_batched(
     let mut done = 0;
     let mut grid = BlockGrid::new(*selection);
     let mut stats = LoadStats::default();
+    let mut pre_flattening = Vec::new();
 
     // Regions are read and their chunks parsed in parallel (decompression and NBT parsing
     // are most of the time), a batch at a time to bound memory and keep progress moving.
@@ -86,9 +94,13 @@ fn load_batched(
                 ChunkRead::Failed => stats.failed += 1,
                 ChunkRead::Parsed(c) => {
                     let (cx, cz) = (c.cx, c.cz);
+                    let old = c.pre_flattening;
                     match merge_chunk(c, &mut grid, &mut builds) {
                         Ok(()) => {
                             stats.loaded += 1;
+                            if old {
+                                pre_flattening.push((cx, cz));
+                            }
                             if !grid.light_data().has_chunk(cx, cz) {
                                 stats.unlit += 1;
                             }
@@ -111,18 +123,89 @@ fn load_batched(
         }
         start = end;
     }
+    crate::legacy::connect::connect(&mut grid, &pre_flattening)?;
     let (block_arrays, sky_arrays) = grid.light_data().array_count();
     log::info!(
-        "loaded {} chunks ({} missing, {} not fully generated, {} failed, {} without light), {} sections, {} block states, light arrays {block_arrays} block / {sky_arrays} sky",
+        "loaded {} chunks ({} missing, {} not fully generated, {} failed, {} without light), {} sections, {} block states, {} block entities, light arrays {block_arrays} block / {sky_arrays} sky",
         stats.loaded,
         stats.missing,
         stats.not_full,
         stats.failed,
         stats.unlit,
         grid.section_count(),
-        grid.states().len()
+        grid.states().len(),
+        grid.block_entity_count()
     );
     Ok((grid, stats))
+}
+
+/// Reads `chunks` again into `grid` (live reload, M10): each chunk's old blocks, light and
+/// biomes are dropped first; a chunk that is gone from its region file stays empty, and one
+/// that fails to read or isn't fully generated keeps what it had. Chunks outside the grid's
+/// selection are ignored. Block states and biomes are interned into the grid's tables, so
+/// existing ids stay valid.
+pub(crate) fn reload(
+    region_dir: &Path,
+    grid: &mut BlockGrid,
+    chunks: &[(i32, i32)],
+) -> Result<LoadStats, WorldError> {
+    let selection = *grid.selection();
+    let inside: std::collections::HashSet<(i32, i32)> = selection.chunks().collect();
+    let mut by_region: BTreeMap<(i32, i32), Vec<(i32, i32)>> = BTreeMap::new();
+    for &(cx, cz) in chunks.iter().filter(|c| inside.contains(c)) {
+        by_region
+            .entry((cx.div_euclid(32), cz.div_euclid(32)))
+            .or_default()
+            .push((cx, cz));
+    }
+    let mut stats = LoadStats::default();
+    let mut builds = Vec::new();
+    let mut pre_flattening = Vec::new();
+    for (r, chunks) in by_region {
+        let read = read_region(region_dir, r, &chunks, &selection)?;
+        for (&(cx, cz), chunk) in chunks.iter().zip(read) {
+            match chunk {
+                ChunkRead::Missing => {
+                    grid.clear_chunk(cx, cz);
+                    stats.missing += 1;
+                }
+                ChunkRead::NotFull => stats.not_full += 1,
+                ChunkRead::Failed => stats.failed += 1,
+                ChunkRead::Parsed(c) => {
+                    grid.clear_chunk(cx, cz);
+                    let old = c.pre_flattening;
+                    match merge_chunk(c, grid, &mut builds) {
+                        Ok(()) => {
+                            stats.loaded += 1;
+                            if old {
+                                pre_flattening.push((cx, cz));
+                            }
+                            if !grid.light_data().has_chunk(cx, cz) {
+                                stats.unlit += 1;
+                            }
+                        }
+                        Err(DecodeError::Fatal(e)) => return Err(e),
+                        Err(DecodeError::Chunk(msg)) => {
+                            log::warn!("chunk {cx},{cz}: {msg}");
+                            stats.failed += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (key, section) in builds.into_iter().map(build_section) {
+        grid.insert_section(key, section);
+    }
+    crate::legacy::connect::connect(grid, &pre_flattening)?;
+    log::info!(
+        "reloaded {} chunks ({} gone, {} not fully generated, {} failed)",
+        stats.loaded,
+        stats.missing,
+        stats.not_full,
+        stats.failed
+    );
+    Ok(stats)
 }
 
 /// Most chunks parsed before they are merged into the grid (bounds the parsed data held at
@@ -149,6 +232,14 @@ struct ParsedChunk {
     light: Option<crate::light::ChunkLight>,
     /// Valid sections inside the selection's height that have block states, in file order.
     sections: Vec<ParsedSection>,
+    /// Biomes of the sections inside the selection's height: section y, palette, packed
+    /// cells.
+    biomes: Vec<(i8, Vec<String>, Option<Vec<i64>>)>,
+    /// Kept block entities inside the selection (M16).
+    block_entities: Vec<crate::BlockEntity>,
+    /// Converted from numeric block ids (before 1.13): [`crate::legacy::connect`] runs over
+    /// it once the grid is loaded (M22 task 8).
+    pre_flattening: bool,
     /// The first invalid section's palette and why it's invalid: the chunk counts as failed
     /// after the sections before it (as the sequential loader did, which interned that
     /// palette before finding the problem and read no further).
@@ -193,8 +284,10 @@ fn read_region(
     let raw: Vec<(i32, i32, Result<Vec<u8>, ChunkRead>)> = chunks
         .iter()
         .map(|&(cx, cz)| {
-            let local = (cx.rem_euclid(32) as usize, cz.rem_euclid(32) as usize);
-            let data = match region.as_mut().map(|r| r.read_chunk(local.0, local.1)) {
+            let data = match region
+                .as_mut()
+                .map(|r| crate::region::read_chunk(r, region_dir, cx, cz))
+            {
                 // No region file (or unreadable header): count as missing / failed.
                 None if path.is_file() => Err(ChunkRead::Failed),
                 None | Some(Ok(None)) => Err(ChunkRead::Missing),
@@ -215,7 +308,10 @@ fn read_region(
                 Ok(Some(c)) => ChunkRead::Parsed(c),
                 Ok(None) => ChunkRead::NotFull,
                 Err(msg) => {
-                    log::warn!("chunk {cx},{cz}: {msg}");
+                    // An empty message was logged already (legacy chunks).
+                    if !msg.is_empty() {
+                        log::warn!("chunk {cx},{cz}: {msg}");
+                    }
                     ChunkRead::Failed
                 }
             },
@@ -230,7 +326,8 @@ enum DecodeError {
     Chunk(String),
 }
 
-/// Parses one chunk's NBT. Returns `Ok(None)` if the chunk isn't fully generated.
+/// Parses one chunk's NBT. Returns `Ok(None)` if the chunk isn't fully generated. A
+/// legacy chunk's problem is logged here and comes back as an empty message.
 fn parse_chunk(
     bytes: &[u8],
     cx: i32,
@@ -238,6 +335,15 @@ fn parse_chunk(
     sel: &Selection,
 ) -> Result<Option<ParsedChunk>, String> {
     let chunk: RawChunk = fastnbt::from_bytes(bytes).map_err(|e| format!("bad NBT: {e}"))?;
+    if let Some(level) = &chunk.level {
+        return match crate::legacy::modernize(level, chunk.data_version) {
+            Ok(modern) => parse_chunk(&modern, cx, cz, sel),
+            Err(e) => {
+                e.log(cx, cz);
+                Err(String::new())
+            }
+        };
+    }
     if chunk.status.as_deref() != Some("minecraft:full") {
         return Ok(None);
     }
@@ -278,12 +384,19 @@ fn parse_chunk(
         }
         light
     });
+    let block_entities = read_block_entities(&chunk.block_entities, cx, cz, sel);
     let mut sections = Vec::new();
+    let mut biomes = Vec::new();
     let mut failure = None;
     for sec in chunk.sections {
         let (lo, hi) = (i32::from(sec.y) * 16, i32::from(sec.y) * 16 + 15);
         if hi < sel.min.y || lo > sel.max.y {
             continue;
+        }
+        if let Some(b) = sec.biomes
+            && !b.palette.is_empty()
+        {
+            biomes.push((sec.y, b.palette, b.data.map(|d| d.into_inner())));
         }
         let Some(bs) = sec.block_states else { continue };
         if bs.palette.is_empty() {
@@ -316,8 +429,32 @@ fn parse_chunk(
         cz,
         light,
         sections,
+        biomes,
+        block_entities,
+        pre_flattening: chunk.pre_flattening.unwrap_or(0) != 0,
         failure,
     }))
+}
+
+/// The block entities of a chunk that Aktis keeps and whose position is inside `sel`. Other
+/// types are skipped quietly; entries without an id or position are logged.
+pub(crate) fn read_block_entities(
+    list: &[fastnbt::Value],
+    cx: i32,
+    cz: i32,
+    sel: &Selection,
+) -> Vec<crate::BlockEntity> {
+    let mut out = Vec::new();
+    for nbt in list {
+        match crate::block_entities::parse(nbt) {
+            Ok(e) if sel.contains(e.pos) => out.push(e),
+            Ok(_) | Err(crate::block_entities::Skip::Other) => {}
+            Err(crate::block_entities::Skip::Invalid) => {
+                log::warn!("chunk {cx},{cz}: a block entity without id or position, skipped");
+            }
+        }
+    }
+    out
 }
 
 /// Checks a section's packed indices against its palette (the sequential loader's messages).
@@ -349,6 +486,16 @@ fn merge_chunk(
     let (cx, cz) = (chunk.cx, chunk.cz);
     if let Some(light) = chunk.light {
         grid.light_data_mut().insert_chunk(cx, cz, light);
+    }
+    for e in chunk.block_entities {
+        grid.insert_block_entity(e);
+    }
+    for (y, palette, data) in &chunk.biomes {
+        grid.biome_map_mut().insert_raw(
+            IVec3::new(cx, i32::from(*y), cz),
+            palette,
+            data.as_deref(),
+        );
     }
     let mut intern = |palette: Vec<BlockState>| -> Result<Vec<BlockId>, DecodeError> {
         palette
@@ -426,12 +573,22 @@ fn unpack(data: &[i64], palette_len: usize) -> Option<Box<[u16; 4096]>> {
 
 #[derive(Deserialize)]
 struct RawChunk {
+    #[serde(rename = "DataVersion")]
+    data_version: Option<i32>,
+    /// 1.13–1.17: everything is in here (converted by [`crate::legacy::modernize`]).
+    #[serde(rename = "Level")]
+    level: Option<fastnbt::Value>,
     #[serde(rename = "Status")]
     status: Option<String>,
     #[serde(rename = "isLightOn")]
     is_light_on: Option<i8>,
+    /// Set on chunks converted from numeric ids (`legacy::numeric::PRE_FLATTENING_TAG`).
+    #[serde(rename = "AktisPreFlattening")]
+    pre_flattening: Option<i8>,
     #[serde(default)]
     sections: Vec<RawSection>,
+    #[serde(default)]
+    block_entities: Vec<fastnbt::Value>,
 }
 
 #[derive(Deserialize)]
@@ -439,6 +596,7 @@ struct RawSection {
     #[serde(rename = "Y")]
     y: i8,
     block_states: Option<RawBlockStates>,
+    pub(crate) biomes: Option<crate::biome::RawBiomes>,
     #[serde(rename = "BlockLight")]
     block_light: Option<fastnbt::ByteArray>,
     #[serde(rename = "SkyLight")]
@@ -542,7 +700,7 @@ pub(crate) mod tests {
         compound(vec![("Y", Value::Byte(y)), ("block_states", compound(bs))])
     }
 
-    fn chunk(status: &str, sections: Vec<Value>) -> Vec<u8> {
+    pub(crate) fn chunk(status: &str, sections: Vec<Value>) -> Vec<u8> {
         fastnbt::to_bytes(&compound(vec![
             ("Status", s(status)),
             ("DataVersion", Value::Int(5023)),
@@ -582,6 +740,19 @@ pub(crate) mod tests {
         Value::Compound(c)
     }
 
+    /// Adds a `biomes` compound to a section compound.
+    fn with_biomes(section: Value, palette: Vec<Value>, data: Option<Vec<i64>>) -> Value {
+        let Value::Compound(mut c) = section else {
+            unreachable!()
+        };
+        let mut b = vec![("palette", Value::List(palette))];
+        if let Some(d) = data {
+            b.push(("data", Value::LongArray(LongArray::new(d))));
+        }
+        c.insert("biomes".into(), compound(b));
+        Value::Compound(c)
+    }
+
     /// A saved light array from 4096 values (index `y·256 + z·16 + x`, even = low nibble).
     fn light_bytes(values: impl Fn(usize, usize, usize) -> u8) -> Vec<i8> {
         let mut out = vec![0u8; 2048];
@@ -615,7 +786,7 @@ pub(crate) mod tests {
 
     /// A small 26.x-style world:
     /// - chunk (0,0): Y=0 mixed palette (stone, stairs, air) as a pattern; Y=1 all dirt
-    ///   (plain string list); Y=-1 old `{Name, Properties}` palette, all oak logs. Saved
+    ///   (plain string list) with biomes desert at y 16–23, river above; Y=-1 old `{Name, Properties}` palette, all oak logs. Saved
     ///   with light: Y=0 block light 10 at y ≥ 8 and sky light = local y; Y=3 is a
     ///   light-only section (no blocks) whose bottom layer has sky 0 at x < 4, else 15.
     /// - chunk (1,0): status `minecraft:terrain` (skipped).
@@ -675,7 +846,15 @@ pub(crate) mod tests {
                     Some(light_bytes(|_, y, _| if y >= 8 { 10 } else { 0 })),
                     Some(light_bytes(|_, y, _| y as u8)),
                 ),
-                section(1, Value::List(vec![s("minecraft:dirt")]), None),
+                with_biomes(
+                    section(1, Value::List(vec![s("minecraft:dirt")]), None),
+                    vec![s("minecraft:desert"), s("minecraft:river")],
+                    // Cells with cell y < 2 (blocks 16–23) desert, the rest river.
+                    Some(crate::biome::pack(
+                        &std::array::from_fn(|k| u16::from(k >= 32)),
+                        2,
+                    )),
+                ),
                 light_only,
             ],
         );
@@ -803,13 +982,13 @@ pub(crate) mod tests {
             for batch in [1, 3, 7, BATCH] {
                 let mut calls = Vec::new();
                 let (grid, stats) =
-                    load_batched(dir, sel, batch, |d, t| calls.push((d, t))).unwrap();
+                    load_batched(dir, sel, None, batch, |d, t| calls.push((d, t))).unwrap();
                 assert_eq!(stats, seq_stats, "batch {batch}");
                 assert!(grid == seq_grid, "batch {batch}: grids differ");
                 assert_eq!(calls, seq_calls, "batch {batch}: progress");
             }
         }
-        let (_, wide_stats) = load(&cases[1].0, &cases[1].1, |_, _| {}).unwrap();
+        let (_, wide_stats) = load(&cases[1].0, &cases[1].1, None, |_, _| {}).unwrap();
         // 36 chunks: 1 missing (2,2), 1 corrupt (1,1) + 1 with a bad section (0,-2) failed,
         // 2 not full ((-3,-2) and (-2,-3)).
         assert_eq!(
@@ -822,6 +1001,95 @@ pub(crate) mod tests {
             (31, 1, 2, 2)
         );
         let _ = std::fs::remove_dir_all(fixture);
+        let _ = std::fs::remove_dir_all(wide);
+    }
+
+    /// The same blocks, light, biomes and block entities, by name, over `a`'s selection.
+    pub(crate) fn same_world(a: &BlockGrid, b: &BlockGrid) -> bool {
+        let sel = *a.selection();
+        if sel != *b.selection() {
+            return false;
+        }
+        let biome = |g: &BlockGrid, p| {
+            g.biome(p)
+                .map(|id| g.biome_map().biomes().name(id).to_owned())
+        };
+        for x in sel.min.x..=sel.max.x {
+            for z in sel.min.z..=sel.max.z {
+                for y in sel.min.y..=sel.max.y {
+                    let p = IVec3::new(x, y, z);
+                    if a.states().get(a.get(p)) != b.states().get(b.get(p))
+                        || a.light(p) != b.light(p)
+                        || biome(a, p) != biome(b, p)
+                        || a.block_entity(p) != b.block_entity(p)
+                    {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn a_moved_grid_reads_only_entering_chunks_and_matches_a_fresh_load() {
+        let wide = make_wide_world("move");
+        let dir = wide.join("dimensions/minecraft/overworld/region");
+        let a = Selection::new(IVec3::new(-48, -16, -48), IVec3::new(15, 40, 15));
+        let b = Selection::new(IVec3::new(-32, -16, -32), IVec3::new(31, 40, 31));
+        let (old, _) = load(&dir, &a, None, |_, _| {}).unwrap();
+        let mut moved = old.moved(b);
+        let kept: Vec<_> = b.chunks().filter(|c| a.chunks().any(|o| o == *c)).collect();
+        assert_eq!(kept.len(), 9);
+        let entering: Vec<_> = b.chunks().filter(|c| !kept.contains(c)).collect();
+        let stats = reload(&dir, &mut moved, &entering).unwrap();
+        assert_eq!(
+            stats.loaded + stats.missing + stats.failed + stats.not_full,
+            7,
+            "only the 7 entering chunks are read"
+        );
+        let (fresh, _) = load(&dir, &b, None, |_, _| {}).unwrap();
+        assert!(same_world(&fresh, &moved));
+        // Ids of the old grid stay valid in the moved one.
+        assert!(moved.states().len() >= old.states().len());
+        for (id, state) in old.states().iter() {
+            assert_eq!(moved.states().get(id), state);
+        }
+        let _ = std::fs::remove_dir_all(wide);
+    }
+
+    #[test]
+    fn a_chunk_set_reads_only_its_chunks() {
+        let wide = make_wide_world("set");
+        let dir = wide.join("dimensions/minecraft/overworld/region");
+        let sel = Selection::new(IVec3::new(-48, -16, -48), IVec3::new(47, 40, 47));
+        let (full, _) = load(&dir, &sel, None, |_, _| {}).unwrap();
+        // An L across the region edge at x = 0, plus the missing chunk (2, 2).
+        let set = ChunkSet::from_runs([[-1, -2, 1], [0, -2, -2], [2, 2, 2]]);
+        let mut calls = Vec::new();
+        let (grid, stats) = load(&dir, &sel, Some(&set), |d, t| calls.push((d, t))).unwrap();
+        assert_eq!(
+            calls.last(),
+            Some(&(6, 6)),
+            "only the set's chunks are read"
+        );
+        assert_eq!((stats.loaded, stats.missing), (5, 1));
+        for (cx, cz) in sel.chunks() {
+            let pos = IVec3::new(cx * 16 + 3, 2, cz * 16 + 5);
+            if set.contains((cx, cz)) {
+                assert_eq!(
+                    grid.states().get(grid.get(pos)),
+                    full.states().get(full.get(pos)),
+                    "chunk {cx},{cz}"
+                );
+            } else {
+                assert_eq!(
+                    grid.get(pos),
+                    crate::AIR,
+                    "chunk {cx},{cz} is outside the set"
+                );
+            }
+        }
         let _ = std::fs::remove_dir_all(wide);
     }
 
@@ -845,7 +1113,7 @@ pub(crate) mod tests {
         let (seq_grid, seq_stats) = sequential::load(&dir, &sel, |_, _| {}).unwrap();
         let seq = t.elapsed();
         let t = std::time::Instant::now();
-        let (grid, stats) = load(&dir, &sel, |_, _| {}).unwrap();
+        let (grid, stats) = load(&dir, &sel, None, |_, _| {}).unwrap();
         let par = t.elapsed();
         eprintln!(
             "radius {radius}: {} chunks, sequential {seq:?}, parallel {par:?} ({} threads)",
@@ -916,6 +1184,12 @@ pub(crate) mod tests {
         assert_eq!(stairs.name, "minecraft:oak_stairs");
         assert_eq!(stairs.properties["facing"], "north");
         assert_eq!(name(IVec3::new(9, 20, 9)), "minecraft:dirt");
+        let biome = |p: IVec3| grid.biome(p).map(|b| grid.biome_map().biomes().name(b));
+        assert_eq!(biome(IVec3::new(9, 20, 9)), Some("minecraft:desert"));
+        assert_eq!(biome(IVec3::new(9, 24, 9)), Some("minecraft:river"));
+        // Sections without biome data, and chunks not loaded, have none.
+        assert_eq!(biome(IVec3::new(9, 5, 9)), None);
+        assert_eq!(biome(IVec3::new(20, 20, 9)), None);
         let log = grid.state(IVec3::new(3, -5, 3));
         assert_eq!(
             (log.name.as_str(), log.properties["axis"].as_str()),
@@ -923,6 +1197,90 @@ pub(crate) mod tests {
         );
         assert_eq!(name(IVec3::new(-3, 4, 4)), "minecraft:glass");
         assert_eq!(grid.get(IVec3::new(20, 3, 5)), AIR); // not-full chunk stays air
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A full chunk at (0, 0) with one stone section at Y=0 and `block_entities`.
+    fn chunk_with_block_entities(entities: Vec<Value>) -> Vec<u8> {
+        fastnbt::to_bytes(&compound(vec![
+            ("Status", s("minecraft:full")),
+            ("DataVersion", Value::Int(5023)),
+            (
+                "sections",
+                Value::List(vec![section(
+                    0,
+                    Value::List(vec![s("minecraft:stone")]),
+                    None,
+                )]),
+            ),
+            ("block_entities", Value::List(entities)),
+        ]))
+        .unwrap()
+    }
+
+    #[test]
+    fn reads_block_entities_inside_the_selection() {
+        use crate::block_entities::tests::{banner_nbt, sign_nbt};
+        use crate::{BlockEntityKind, plain_text};
+        let root = std::env::temp_dir().join(format!("aktis-world-be-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        write_level_dat(&root, compound(vec![("LevelName", s("Signs"))]));
+        let chest = compound(vec![
+            ("id", s("minecraft:chest")),
+            ("x", Value::Int(1)),
+            ("y", Value::Int(2)),
+            ("z", Value::Int(3)),
+        ]);
+        let entities = vec![
+            sign_nbt(IVec3::new(4, 5, 6), ["Hi", "", "", ""], "black", false),
+            banner_nbt(IVec3::new(2, 40, 2), &[("minecraft:cross", "red")]),
+            banner_nbt(IVec3::new(7, 1, 7), &[("minecraft:cross", "red")]),
+            chest,
+        ];
+        let region = root.join("region");
+        write_region(
+            &region,
+            0,
+            0,
+            &[((0, 0), chunk_with_block_entities(entities))],
+        );
+        let world = World::open(&root).unwrap();
+        // The banner at y 40 is above the selection.
+        let sel = Selection::new(IVec3::new(0, 0, 0), IVec3::new(15, 15, 15));
+        let (grid, _) = world.load(Dimension::Overworld, &sel, |_, _| {}).unwrap();
+        let (reference, _) = sequential::load(&region, &sel, |_, _| {}).unwrap();
+        assert_eq!(grid, reference);
+        let kept: Vec<_> = grid
+            .block_entities()
+            .map(|e| (e.pos, e.id.as_str()))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                (IVec3::new(7, 1, 7), "minecraft:banner"),
+                (IVec3::new(4, 5, 6), "minecraft:sign"),
+            ]
+        );
+        let Some(BlockEntityKind::Sign(sign)) =
+            grid.block_entity(IVec3::new(4, 5, 6)).map(|e| &e.kind)
+        else {
+            panic!("no sign")
+        };
+        assert_eq!(plain_text(&sign.front.lines[0]), "Hi");
+
+        // Live reload: the chunk saved again without block entities loses them.
+        let mut grid = grid;
+        write_region(
+            &region,
+            0,
+            0,
+            &[((0, 0), chunk_with_block_entities(vec![]))],
+        );
+        world
+            .reload_chunks(Dimension::Overworld, &mut grid, &[(0, 0)])
+            .unwrap();
+        assert_eq!(grid.block_entity_count(), 0);
         std::fs::remove_dir_all(root).unwrap();
     }
 

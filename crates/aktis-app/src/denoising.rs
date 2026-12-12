@@ -4,10 +4,13 @@
 //!
 //! Only builds with the `denoise` feature show the controls ([`denoise::AVAILABLE`]).
 
+use crate::strings::{fill, tr};
+use crate::theme;
 use std::time::Duration;
 
 use aktis_pt::denoise::{self, DenoisedImage, Denoiser, Stamp};
 use aktis_pt::{PathTracer, PtView};
+use aktis_render::tonemap::Look;
 use aktis_render::{GpuContext, Progress, RenderEngine};
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +24,9 @@ pub struct DenoiseSettings {
     pub auto: bool,
     /// Show the denoised image when there is one (else the raw samples).
     pub show_denoised: bool,
+    /// Blend each denoised frame of an animation render with the previous one (M20 task 5,
+    /// ADR 0045; Video projects).
+    pub temporal: bool,
 }
 
 impl Default for DenoiseSettings {
@@ -29,6 +35,7 @@ impl Default for DenoiseSettings {
             enabled: true,
             auto: true,
             show_denoised: true,
+            temporal: false,
         }
     }
 }
@@ -143,7 +150,7 @@ impl Denoising {
         gpu: &GpuContext,
         pt: &mut PathTracer,
         settings: &DenoiseSettings,
-        exposure: f32,
+        look: Look,
         active: bool,
     ) -> bool {
         if !denoise::AVAILABLE {
@@ -154,7 +161,7 @@ impl Denoising {
         }
         if !active || !settings.enabled {
             if pt.showing_denoised() {
-                pt.show_raw(gpu, exposure);
+                pt.show_raw(gpu, look);
             }
             self.status = DenoiseStatus::Idle;
             return false;
@@ -162,7 +169,7 @@ impl Denoising {
         if wants_auto(settings, pt.progress(), pt.stamp(), self.tried) {
             self.submit(gpu, pt);
         }
-        self.sync_output(gpu, pt, settings, exposure);
+        self.sync_output(gpu, pt, settings, look);
         if self.pending.is_some() {
             return true;
         }
@@ -181,16 +188,16 @@ impl Denoising {
         gpu: &GpuContext,
         pt: &mut PathTracer,
         settings: &DenoiseSettings,
-        exposure: f32,
+        look: Look,
     ) {
         let want = settings.show_denoised && self.have_current(pt);
         if want && !pt.showing_denoised() {
             let image = self.latest.as_ref().expect("have_current");
-            if let Err(e) = pt.show_denoised(gpu, image, exposure) {
+            if let Err(e) = pt.show_denoised(gpu, image, look) {
                 self.fail(format!("showing the denoised image failed: {e}"));
             }
         } else if !want && pt.showing_denoised() {
-            pt.show_raw(gpu, exposure);
+            pt.show_raw(gpu, look);
         }
     }
 
@@ -210,7 +217,7 @@ impl Denoising {
         gpu: &GpuContext,
         pt: &mut PathTracer,
         settings: &DenoiseSettings,
-        exposure: f32,
+        look: Look,
     ) -> bool {
         let wanted = denoise::AVAILABLE
             && settings.enabled
@@ -235,7 +242,7 @@ impl Denoising {
                 }
             }
         }
-        self.sync_output(gpu, pt, settings, exposure);
+        self.sync_output(gpu, pt, settings, look);
         pt.showing_denoised()
     }
 }
@@ -248,55 +255,65 @@ pub struct DenoiseAction {
 }
 
 /// Draws the Denoise controls (only in builds with OIDN). `can_now`: see
-/// [`can_denoise_now`].
+/// [`can_denoise_now`]; `video`: show Temporal (Video projects).
 pub fn ui(
     ui: &mut egui::Ui,
     settings: &mut DenoiseSettings,
     status: &DenoiseStatus,
     can_now: bool,
+    video: bool,
 ) -> DenoiseAction {
     let mut action = DenoiseAction::default();
     if !denoise::AVAILABLE {
         return action;
     }
-    ui.checkbox(&mut settings.enabled, "Denoise").on_hover_text(
-        "Clean up the path-traced image with Intel Open Image Denoise (on the CPU, \
-             about 0.15 s for 1280×720). Uses the first surface's colour and normal to keep \
-             edges and textures.",
-    );
+    theme::rule(ui);
+    theme::section(ui, tr().denoise);
+    theme::row(ui, "", |ui| {
+        ui.checkbox(&mut settings.enabled, tr().on)
+            .on_hover_text(tr().intel_open_image_denoise_on_the);
+    });
     ui.add_enabled_ui(settings.enabled, |ui| {
-        ui.checkbox(&mut settings.auto, "When finished")
-            .on_hover_text("Denoise automatically when the sample target is reached.");
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut settings.show_denoised, true, "Denoised");
-            ui.selectable_value(&mut settings.show_denoised, false, "Raw");
-        })
-        .response
-        .on_hover_text(
-            "Show the denoised image or the raw samples. Save PNG… saves what is shown.",
-        );
-        action.now = ui
-            .add_enabled(can_now, egui::Button::new("Denoise now"))
-            .on_hover_text("Denoise the current image (when finished or paused).")
-            .on_disabled_hover_text("Available when the image is finished or paused.")
-            .clicked();
-        match status {
-            DenoiseStatus::Idle => {}
-            DenoiseStatus::Running => {
-                ui.horizontal(|ui| {
+        theme::row(ui, "", |ui| {
+            ui.checkbox(&mut settings.auto, tr().when_finished)
+        });
+        if video {
+            theme::row(ui, "", |ui| {
+                ui.checkbox(&mut settings.temporal, tr().temporal)
+                    .on_hover_text(tr().blends_each_rendered_frame_with_the);
+            });
+        }
+        theme::row(ui, tr().show, |ui| {
+            theme::segmented(
+                ui,
+                &mut settings.show_denoised,
+                &[(true, tr().denoised), (false, tr().raw)],
+            )
+        });
+        theme::row(ui, "", |ui| {
+            action.now = ui
+                .add_enabled(can_now, egui::Button::new(tr().denoise_now))
+                .on_disabled_hover_text(tr().when_finished_or_paused)
+                .clicked();
+            match status {
+                DenoiseStatus::Idle => {}
+                DenoiseStatus::Running => {
                     ui.spinner();
-                    ui.label("Denoising…");
-                });
+                }
+                DenoiseStatus::Done(t) => {
+                    ui.label(
+                        theme::num(fill(
+                            tr().ms_n,
+                            &[("ms", &format!("{:.0}", t.as_secs_f64() * 1e3))],
+                        ))
+                        .color(theme::DIM),
+                    );
+                }
+                DenoiseStatus::Failed(_) => {}
             }
-            DenoiseStatus::Done(t) => {
-                ui.weak(format!("Denoised in {:.0} ms", t.as_secs_f64() * 1e3));
-            }
-            DenoiseStatus::Failed(e) => {
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    format!("Denoising failed: {e}"),
-                );
-            }
+        });
+        if let DenoiseStatus::Failed(e) = status {
+            theme::error(ui, fill(tr().denoise_failed, &[("e", &e)]));
         }
     });
     action
@@ -307,20 +324,25 @@ mod tests {
     use super::*;
 
     fn progress(samples: u32, target: u32) -> Option<Progress> {
-        Some(Progress { samples, target })
+        Some(Progress {
+            samples,
+            target,
+            converged: None,
+        })
     }
 
     fn stamp(accumulation: u64, samples: u32) -> Stamp {
         Stamp {
             accumulation,
             samples,
+            mix: 0,
         }
     }
 
     #[test]
     fn settings_default_on_and_old_files_load() {
         let d = DenoiseSettings::default();
-        assert!(d.enabled && d.auto && d.show_denoised);
+        assert!(d.enabled && d.auto && d.show_denoised && !d.temporal);
         let old: DenoiseSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(old, d);
         let partial: DenoiseSettings = serde_json::from_str(r#"{"auto": false}"#).unwrap();

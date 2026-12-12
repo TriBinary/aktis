@@ -111,6 +111,8 @@ fn overlay_samples_the_path_between_the_keys() {
         time: t,
         value: Value::Vec3(p),
         interp: Interp::Linear,
+        in_handle: None,
+        out_handle: None,
     };
     let track = tl.track_mut(Property::CameraPosition);
     track.set_key(key(1.0, Vec3::ZERO));
@@ -134,4 +136,34 @@ fn overlay_samples_the_path_between_the_keys() {
 
     tl.track_mut(Property::CameraPosition).enabled = false;
     assert_eq!(path_overlay(&tl, 0.0), None, "stopwatch off");
+}
+
+#[test]
+fn shutter_snapshots_span_the_open_shutter_round_the_frame() {
+    let mut tl = Timeline::default();
+    let key = |t: f64, p: Vec3| Key {
+        time: t,
+        value: Value::Vec3(p),
+        interp: Interp::Linear,
+        in_handle: None,
+        out_handle: None,
+    };
+    // 30 blocks a second at 30 fps: one block a frame.
+    tl.track_mut(Property::CameraPosition)
+        .set_key(key(1.0, Vec3::ZERO));
+    tl.track_mut(Property::CameraPosition)
+        .set_key(key(2.0, Vec3::new(30.0, 0.0, 0.0)));
+    let base = aktis_scene::Scene::default();
+    assert!(shutter(&tl, &base, 45, 0).is_empty(), "0° is off");
+    // 180°: half a frame, centred on frame 45 (x = 15).
+    let half = shutter(&tl, &base, 45, 180);
+    assert_eq!(half.len(), aktis_render::SHUTTER_SAMPLES);
+    let xs: Vec<f32> = half.iter().map(|c| c.position.x).collect();
+    assert!(
+        (xs[0] - 14.75).abs() < 1e-3 && (xs[7] - 15.25).abs() < 1e-3,
+        "{xs:?}"
+    );
+    assert!(xs.windows(2).all(|w| w[1] > w[0]), "evenly forward: {xs:?}");
+    let full = shutter(&tl, &base, 45, 360);
+    assert!((full[7].position.x - full[0].position.x - 1.0).abs() < 1e-3);
 }

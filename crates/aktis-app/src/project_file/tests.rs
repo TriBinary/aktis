@@ -12,6 +12,34 @@ fn full() -> ProjectFile {
     scene.sky.turbidity = 4.5;
     scene.fog.density = 0.02;
     scene.fog.color = Vec3::new(0.9, 0.8, 0.7);
+    scene.materials = aktis_scene::MaterialOverride::new_project_defaults();
+    scene.materials.push(aktis_scene::MaterialOverride {
+        emission: Some(2.0),
+        ..aktis_scene::MaterialOverride::new(
+            aktis_scene::MaterialTarget::parse("#minecraft:logs").unwrap(),
+        )
+    });
+    scene.block_light.strength = 1.5;
+    let mut steve = aktis_scene::Prop::new(
+        aktis_scene::PropKind::Player,
+        "Steve 2",
+        Vec3::new(3.5, 64.0, -2.5),
+    );
+    steve.right_arm = Vec3::new(-90.0, 0.0, 10.0);
+    steve.skin = "skins/steve.png".into();
+    steve.model = aktis_scene::SkinModel::Slim;
+    let mut stand = aktis_scene::Prop::new(aktis_scene::PropKind::ArmorStand, "Stand", Vec3::ZERO);
+    stand.small = true;
+    stand.base_plate = false;
+    // M20 task 6: equipment with a leather dye, and a mob.
+    steve.equipment.mainhand = "minecraft:diamond_sword".into();
+    steve.equipment.feet = "minecraft:leather_boots".into();
+    steve.equipment.feet_dye = Some(aktis_scene::DyeRgb([0xA0, 0x65, 0x40]));
+    let mut sheep = aktis_scene::Prop::new(aktis_scene::PropKind::Sheep, "Sheep", Vec3::X);
+    sheep.color = "lime".into();
+    sheep.sheared = true;
+    sheep.baby = true;
+    scene.props = vec![steve, stand, sheep];
     let mut timeline = Timeline {
         fps: 24,
         duration: 8.0,
@@ -29,12 +57,28 @@ fn full() -> ProjectFile {
             time,
             value: Value::Vec3(p),
             interp: Interp::Smooth,
+            in_handle: None,
+            out_handle: None,
         });
     }
+    timeline
+        .track_mut(Property::Prop(
+            aktis_scene::PropName::new("Steve 2"),
+            aktis_scene::PropField::Head,
+        ))
+        .set_key(Key {
+            time: 1.0,
+            value: Value::Vec3(Vec3::new(-20.0, 30.0, 0.0)),
+            interp: Interp::Linear,
+            in_handle: None,
+            out_handle: None,
+        });
     timeline.track_mut(Property::SunAltitude).set_key(Key {
         time: 2.0,
         value: Value::Scalar(30.0),
         interp: Interp::Ease,
+        in_handle: None,
+        out_handle: None,
     });
     ProjectFile {
         header: Header::default(),
@@ -43,12 +87,23 @@ fn full() -> ProjectFile {
             game_folder: Some(PathBuf::from("/games/26.3/minecraft")),
             jar: Some(PathBuf::from("/games/libraries/minecraft-26.3-client.jar")),
             save: Some(PathBuf::from("/games/26.3/minecraft/saves/Test")),
+            structure: None,
+            floor: true,
             center: Some([120, -48]),
             radius: 12,
             far_radius: 96,
             memory_budget_gb: 24,
             y_range: [0, 200],
             max_texture_size: 64,
+            biome_blend: 5,
+            unknown_blocks: crate::world_look::UnknownBlocksChoice::Hide,
+            mobs: false,
+            armor_stands: true,
+            players: true,
+            watch: true,
+            chunks: None,
+            mods: false,
+            hide_caves: false,
         },
         packs: PacksSection {
             enabled: vec![
@@ -62,7 +117,32 @@ fn full() -> ProjectFile {
             bounces: 7,
             pbr: false,
             denoise: false,
+            temporal_denoise: true,
+            lighting: crate::pt_panel::Lighting {
+                lights: crate::pt_panel::SavedLightMode::Block,
+                light_cell: 16,
+                sun: crate::pt_panel::SavedSunMode::High,
+                tint_cap: 1.5,
+                passes: true,
+                adaptive: true,
+                noise: 0.05,
+            },
+            snapshot_every: 64,
+            dump_every: 5,
+            pass_pngs: true,
             shader_pack: Some(PathBuf::from("/games/26.3/minecraft/shaderpacks/BSL.zip")),
+            shader_options: [
+                (
+                    "BSL.zip".to_owned(),
+                    [("SHADOW", "false"), ("QUALITY", "3")]
+                        .iter()
+                        .map(|(k, v)| (k.to_string(), v.to_string()))
+                        .collect(),
+                ),
+                ("Other v1.2.zip".to_owned(), Default::default()),
+            ]
+            .into_iter()
+            .collect(),
         },
         scene,
         timeline,
@@ -72,8 +152,11 @@ fn full() -> ProjectFile {
             quality: 20,
             path: Some(PathBuf::from("/movies/flyover.mp4")),
             keep_frames: true,
+            shutter_angle: 90,
+            follow_camera: true,
         },
         views: Vec::new(),
+        variants: Vec::new(),
     }
 }
 
@@ -92,12 +175,26 @@ fn image() -> ProjectFile {
             pitch: -10.0,
             roll: 2.0,
             fov_y: 50.0,
+            projection: aktis_scene::Projection::Orthographic,
+            ortho_height: 64.0,
+            eye_separation: 0.1,
+            aperture: 0.2,
+            focus_distance: 30.0,
+            shift_x: 0.0,
+            shift_y: 0.3,
+            aperture_shape: aktis_scene::ApertureShape::Star,
+            aperture_mask: String::new(),
+            picture: "views/0001.png".to_owned(),
         },
         View {
             name: "Tower".to_owned(),
             ..View::default()
         },
     ];
+    let mut dusk = Variant::of("Dusk".to_owned(), &f.scene);
+    dusk.sun.altitude = 4.0;
+    dusk.fog.density = 0.02;
+    f.variants = vec![dusk];
     f
 }
 
@@ -129,6 +226,8 @@ fn every_section_round_trips() {
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{text}");
     assert!(text.contains("interp = \"smooth\" },"), "{text}");
     assert!(text.contains("format = 2"), "{text}");
+    assert!(text.contains("[[props]]\nname = \"Steve 2\""), "{text}");
+    assert!(text.contains("\"props.Steve 2.head\""), "{text}");
     assert!(text.contains("mode = \"video\""), "{text}");
     assert!(
         text.contains("[canvas]\nwidth = 2560\nheight = 1440"),
@@ -137,6 +236,10 @@ fn every_section_round_trips() {
     let output = &text[text.find("[output]").unwrap()..];
     assert!(!output.contains("width"), "the size is in [canvas]: {text}");
     assert!(text.contains("kind = \"ShaderPack\""), "{text}");
+    assert!(
+        text.contains("[engine.shader_options.\"BSL.zip\"]\nQUALITY = \"3\"\nSHADOW = \"false\""),
+        "{text}"
+    );
     assert!(text.contains("format = \"mp4_h265\""), "{text}");
     // Defaults round trip too, and leave optional paths out.
     let empty = ProjectFile::default();
@@ -157,6 +260,10 @@ fn image_projects_round_trip_and_keep_only_stills() {
     assert!(text.contains("width = 2481"), "odd sides stay: {text}");
     assert!(text.contains("[[views]]"), "{text}");
     assert!(
+        text.contains("[[variants]]") && text.contains("[variants.sun]"),
+        "{text}"
+    );
+    assert!(
         !text.contains("[timeline]") && !text.contains("[output]"),
         "{text}"
     );
@@ -169,10 +276,53 @@ fn image_projects_round_trip_and_keep_only_stills() {
         ProjectFile::from_toml(&busy.to_toml().unwrap()).unwrap(),
         file
     );
-    // And a Video project drops views.
+    // And a Video project drops views and variants.
     let mut video = full();
     video.views = image().views;
+    video.variants = image().variants;
     assert_eq!(video.normalized(), full());
+}
+
+#[test]
+fn views_keep_the_lens_and_older_views_are_pinhole() {
+    let mut camera = aktis_scene::Camera {
+        aperture: 0.3,
+        focus_distance: 12.0,
+        ..aktis_scene::Camera::default()
+    };
+    camera.projection = aktis_scene::Projection::Orthographic;
+    camera.ortho_height = 40.0;
+    let mut view = View::of("A".to_owned(), &camera);
+    view.picture = "views/0001.png".to_owned();
+    assert!(
+        view.matches(&camera),
+        "the picture isn't part of the camera"
+    );
+    camera.aperture = 0.0;
+    camera.projection = aktis_scene::Projection::Perspective;
+    assert!(!view.matches(&camera), "the lens is part of the view");
+    view.apply(&mut camera);
+    assert_eq!((camera.aperture, camera.focus_distance), (0.3, 12.0));
+    assert_eq!(
+        (camera.projection, camera.ortho_height),
+        (aktis_scene::Projection::Orthographic, 40.0)
+    );
+
+    // A view written before M11.
+    let f = ProjectFile::from_toml(
+        "[project]\nformat = 2\nmode = \"image\"\n[[views]]\nname = \"Old\"\nfov_y = 50.0\n",
+    )
+    .unwrap();
+    let old = &f.views[0];
+    assert_eq!(old.fov_y, 50.0);
+    assert_eq!(
+        (old.aperture, old.focus_distance),
+        (0.0, aktis_scene::DEFAULT_FOCUS_DISTANCE)
+    );
+    assert_eq!(old.aperture_shape, aktis_scene::ApertureShape::Circle);
+    assert!(old.aperture_mask.is_empty());
+    assert_eq!(old.projection, aktis_scene::Projection::Perspective);
+    assert_eq!(old.eye_separation, aktis_scene::DEFAULT_EYE_SEPARATION);
 }
 
 #[test]
@@ -183,7 +333,10 @@ fn format_one_files_migrate() {
         .replace("format = 2\nmode = \"video\"", "format = 1")
         .replace("[canvas]\nwidth = 2560\nheight = 1440\n", "")
         .replace("[output]\n", "[output]\nwidth = 2560\nheight = 1440\n");
-    assert!(!v1.contains("[canvas]") && !v1.contains("mode"), "{v1}");
+    assert!(
+        !v1.contains("[canvas]") && !v1.contains("format = 1\nmode ="),
+        "{v1}"
+    );
     assert_eq!(ProjectFile::from_toml(&v1).unwrap(), full(), "{v1}");
 
     // Without keys: an Image project keeping the size (even then, as format 1 wrote it).
@@ -216,7 +369,7 @@ fn format_one_files_migrate() {
         "[project]\nformat = 2\nmode = \"image\"\n[canvas]\nwidth = 3\nheight = 99999\n",
     )
     .unwrap();
-    assert_eq!(f.canvas.size(), (16, 16384), "clamped");
+    assert_eq!(f.canvas.size(), (16, 65536), "clamped");
 }
 
 #[test]
@@ -235,7 +388,38 @@ fn job_snapshots_stay_video() {
     let job = busy.clone().for_job();
     let back = ProjectFile::from_job_toml(&job.to_toml().unwrap()).unwrap();
     assert_eq!(back.timeline, busy.timeline);
-    assert!(back.views.is_empty());
+    assert!(back.views.is_empty() && back.variants.is_empty());
+}
+
+#[test]
+fn variants_change_only_sun_sky_and_fog() {
+    let mut scene = aktis_scene::Scene::default();
+    scene.sun.altitude = 60.0;
+    scene.water.wave_height = 0.5;
+    let noon = Variant::of("Noon".to_owned(), &scene);
+    assert!(noon.matches(&scene));
+    let mut night = scene.clone();
+    night.sun.altitude = -20.0;
+    night.fog.density = 0.05;
+    night.camera.fov_y = 30.0;
+    night.water.wave_height = 0.1;
+    assert!(!noon.matches(&night));
+    noon.apply(&mut night);
+    assert!(noon.matches(&night));
+    assert_eq!(night.camera.fov_y, 30.0, "the camera stays");
+    assert_eq!(
+        night.water.wave_height, 0.1,
+        "water isn't part of a variant"
+    );
+
+    // A variant with only a name reads the default sun, sky and fog.
+    let f = ProjectFile::from_toml(
+        "[project]\nformat = 2\nmode = \"image\"\n[[variants]]\nname = \"Plain\"\n[variants.sun]\naltitude = 10.0\n",
+    )
+    .unwrap();
+    assert_eq!(f.variants[0].name, "Plain");
+    assert_eq!(f.variants[0].sun.altitude, 10.0);
+    assert_eq!(f.variants[0].fog, aktis_scene::Fog::default());
 }
 
 #[test]
@@ -253,6 +437,9 @@ center = [0, 0]                  # block x, z; omitted = spawn
 radius = 8                       # chunks
 y_range = [-64, 319]
 max_texture_size = 128
+biome_blend = 2                  # blocks, 0–7
+unknown_blocks = "mark"          # mark | hide
+watch = false                    # live reload
 
 [packs]
 enabled = ["/path/to/pbr-pack.zip"]   # highest priority first
@@ -297,6 +484,11 @@ keep_frames = false
     assert_eq!(f.world.radius, 8);
     assert_eq!(f.world.memory_budget_gb, 0, "missing = Auto");
     assert_eq!(
+        (f.world.biome_blend, f.world.unknown_blocks, f.world.watch),
+        (2, crate::world_look::UnknownBlocksChoice::Mark, false),
+        "the documented defaults"
+    );
+    assert_eq!(
         f.world.far_radius, 0,
         "missing = no far terrain (files from before M8)"
     );
@@ -315,8 +507,8 @@ keep_frames = false
 #[test]
 fn out_of_range_values_are_clamped() {
     let f = ProjectFile::from_toml(
-        "[project]\nformat = 9\n[world]\nradius = 999\nfar_radius = 9999\nmemory_budget_gb = 99999\ny_range = [400, -100]\nmax_texture_size = 4\n\
-         [engine]\nspp = 0\nbounces = 99\n[output]\nwidth = 3\nquality = 80\npath = \"\"\n",
+        "[project]\nformat = 9\n[world]\nradius = 999\nfar_radius = 9999\nmemory_budget_gb = 99999\ny_range = [400, -100]\nmax_texture_size = 4\nbiome_blend = 99\n\
+         [engine]\nspp = 0\nbounces = 99\nlight_cell = 1000\ntint_cap = -2.0\n[output]\nwidth = 3\nquality = 80\npath = \"\"\n",
     )
     .unwrap();
     assert_eq!(
@@ -330,15 +522,66 @@ fn out_of_range_values_are_clamped() {
     assert_eq!(f.world.max_texture_size, clamp_texture_size_cap(4));
     assert_eq!(f.world.memory_budget_gb, crate::budget::MAX_BUDGET_GB);
     assert_eq!(f.world.far_radius, 512);
+    assert_eq!(f.world.biome_blend, 7);
+    assert_eq!(
+        (f.world.unknown_blocks, f.world.watch),
+        (crate::world_look::UnknownBlocksChoice::Mark, false),
+        "missing = files from before M10"
+    );
+    assert_eq!(
+        (f.world.mobs, f.world.armor_stands, f.world.players),
+        (true, true, false),
+        "missing = files from before M17"
+    );
+    assert!(
+        !f.world.hide_caves,
+        "missing = files from before M22: every face drawn"
+    );
+    assert!(
+        WorldSection::default().hide_caves,
+        "new projects hide unseen cave faces"
+    );
     assert_eq!(
         (f.engine.spp, f.engine.bounces),
         (SPP_RANGE.0, BOUNCE_RANGE.1)
+    );
+    assert_eq!(
+        (f.engine.lighting.light_cell, f.engine.lighting.tint_cap),
+        (*aktis_pt::LIGHT_CELL_RANGE.end(), 1.0)
+    );
+    assert_eq!(
+        f.engine.lighting.lights,
+        crate::pt_panel::SavedLightMode::One,
+        "missing = files from before M14"
     );
     assert_eq!(
         (f.canvas.width, f.output.quality, f.output.path),
         (16, 51, None)
     );
     assert!(ProjectFile::from_toml("[world\n").is_err());
+}
+
+#[test]
+fn chunk_sets_round_trip_as_row_runs() {
+    let mut f = ProjectFile::default();
+    let set = ChunkSet::from_runs([[-3, 4, 9], [-2, 4, 4], [-2, 6, 7]]);
+    f.world.chunks = Some(set.clone());
+    let text = f.to_toml().unwrap();
+    assert!(
+        text.contains("radius = 8\nchunks = [\n    [-3, 4, 9],\n    [-2, 4, 4],\n    [-2, 6, 7],\n]\nfar_radius"),
+        "{text}"
+    );
+    let back = ProjectFile::from_toml(&text).unwrap();
+    assert_eq!(back, f, "{text}");
+    assert_eq!(back.world.selection().chunks, Some(set));
+    // Runs in any order and shape read as the same chunks; an empty list is no set.
+    let messy =
+        ProjectFile::from_toml("[world]\nchunks = [[-2, 7, 6], [-3, 9, 4], [-2, 4, 4]]\n").unwrap();
+    assert_eq!(messy.world.chunks, f.world.chunks);
+    let empty = ProjectFile::from_toml("[world]\nchunks = []\n").unwrap();
+    assert_eq!(empty.world.selection().chunks, None);
+    // Without `chunks` the key is left out.
+    assert!(!ProjectFile::default().to_toml().unwrap().contains("chunks"));
 }
 
 #[test]
@@ -371,10 +614,22 @@ fn request_names_what_is_missing() {
     assert_eq!((request.center, request.radius), (Some((120, -48)), 12));
     assert_eq!(request.memory_budget_gb, 24);
     assert_eq!(request.far_radius, 96);
+    assert_eq!(request.chunks, None);
     assert_eq!(
         (request.min_y, request.max_y, request.max_texture_size),
         (0, 200, 64)
     );
+
+    f.world.chunks = Some(ChunkSet::square((3, 4), 0));
+    let request = f.request().unwrap();
+    assert_eq!(
+        request.chunks.as_deref(),
+        Some(&ChunkSet::square((3, 4), 0))
+    );
+    assert!(!request.same_blocks(&LoadRequest {
+        chunks: None,
+        ..request.clone()
+    }));
 
     f.world.jar = None;
     f.world.save = Some(dir.join("gone"));
@@ -417,9 +672,99 @@ fn session_storage_round_trips_the_timeline() {
         serde_json::from_str::<Timeline>(&json).unwrap(),
         file.timeline
     );
+    let json = serde_json::to_string(&file.scene).unwrap();
+    assert_eq!(serde_json::from_str::<Scene>(&json).unwrap(), file.scene);
     let json = serde_json::to_string(&file.output).unwrap();
     assert_eq!(
         serde_json::from_str::<OutputSettings>(&json).unwrap(),
         file.output
     );
+}
+
+#[test]
+fn a_structure_replaces_the_save() {
+    let dir = std::env::temp_dir().join(format!("aktis-projectfile-st-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let jar = dir.join("client.jar");
+    std::fs::write(&jar, b"not really a jar").unwrap();
+    let file = dir.join("tower.schem");
+
+    let mut f = full();
+    f.world.jar = Some(jar.clone());
+    f.world.structure = Some(file.clone());
+    // The floor is written only when off; the save stays in the file.
+    let text = f.to_toml().unwrap();
+    assert!(text.contains("structure = "), "{text}");
+    assert!(!text.contains("floor"), "{text}");
+    f.world.floor = false;
+    let text = f.to_toml().unwrap();
+    assert!(text.contains("floor = false"), "{text}");
+    assert_eq!(ProjectFile::from_toml(&text).unwrap(), f);
+    let old = ProjectFile::from_toml(&full().to_toml().unwrap()).unwrap();
+    assert_eq!((old.world.structure, old.world.floor), (None, true));
+
+    let missing = f.request().unwrap_err();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(missing[0].starts_with("Structure not found"), "{missing:?}");
+    std::fs::write(&file, b"").unwrap();
+    let request = f.request().unwrap();
+    assert_eq!(request.world, file);
+    assert_eq!(
+        request.structure,
+        Some(aktis_world::structure::StructureOptions { floor: false })
+    );
+    f.world.structure = None;
+    assert_eq!(f.request().unwrap_err().len(), 1, "the save doesn't exist");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn mods_come_from_the_game_folder_unless_switched_off() {
+    let dir = std::env::temp_dir().join(format!("aktis-projectfile-mods-{}", std::process::id()));
+    let game = dir.join("instance");
+    std::fs::create_dir_all(game.join("saves/W")).unwrap();
+    std::fs::create_dir_all(game.join("mods")).unwrap();
+    std::fs::write(game.join("saves/W/level.dat"), b"").unwrap();
+    std::fs::write(game.join("mods/b.jar"), b"").unwrap();
+    std::fs::write(game.join("mods/a.jar"), b"").unwrap();
+    let jar = dir.join("client.jar");
+    std::fs::write(&jar, b"").unwrap();
+
+    let mut f = full();
+    f.world.game_folder = Some(game.clone());
+    f.world.jar = Some(jar);
+    f.world.save = Some(game.join("saves/W"));
+    f.world.mods = true;
+    let text = f.to_toml().unwrap();
+    assert!(!text.contains("mods ="), "written only when off: {text}");
+    assert_eq!(
+        f.request().unwrap().mods,
+        [game.join("mods/a.jar"), game.join("mods/b.jar")]
+    );
+    f.world.mods = false;
+    assert!(f.to_toml().unwrap().contains("mods = false"));
+    assert!(f.request().unwrap().mods.is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn render_variants_makes_one_job_per_variant() {
+    let base = image();
+    let mut night = Variant::of("Night".to_owned(), &base.scene);
+    night.sun.altitude = -30.0;
+    let variants = vec![base.variants[0].clone(), night];
+    let jobs = variant_jobs(&base, &variants, Some("Gate"));
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].0, "Gate · Dusk");
+    assert_eq!(jobs[1].0, "Gate · Night");
+    for ((_, job), v) in jobs.iter().zip(&variants) {
+        assert!(v.matches(&job.scene));
+        let mut back = job.clone();
+        back.scene.sun = base.scene.sun.clone();
+        back.scene.sky = base.scene.sky.clone();
+        back.scene.fog = base.scene.fog.clone();
+        assert_eq!(back, base, "only sun, sky and fog differ");
+    }
+    assert_eq!(variant_label(None, &variants[1]), "Night");
+    assert!(variant_jobs(&base, &[], None).is_empty());
 }

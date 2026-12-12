@@ -5,28 +5,66 @@
 //! - Read region (`.mca`) files and decode chunk sections into block states.
 //! - Expose a selected box of the world to the renderers as a [`BlockGrid`], with the
 //!   block and sky light the game saved ([`Light`]).
-//! - Read the data-driven entities (paintings, item frames, displays) of that box.
+//! - Read the biomes of those sections ([`BiomeMap`]).
+//! - Read the player's saved position and look ([`Player`]).
+//! - Notice the game saving chunks ([`RegionWatcher`]) or holding the world open
+//!   ([`session_locked`]), and read changed chunks again ([`World::reload_chunks`]).
+//! - Read the entities of that box: data-driven ones (paintings, item frames, displays) and,
+//!   since M17, armor stands, the common mobs and the save's players.
+//! - Read whole regions as top-down columns for the chunk map ([`map::MapRegion`], M18).
+//! - Load free-shape selections ([`ChunkSet`], [`World::load_only`], M18).
+//! - Read structure files (`.nbt`, `.schem`, `.litematic`) as a world of their own
+//!   ([`structure::load_structure`], M18), lit with [`light_level`].
+//! - Read the block entities that need their NBT to be drawn (signs, banners, heads, pots),
+//!   with their styled text ([`TextSpan`]).
 
+mod biome;
+mod block_entities;
+mod chunks;
+mod datapacks;
+mod emission;
 mod entities;
 mod grid;
+pub mod legacy;
 mod level;
 mod light;
+mod living;
 mod load;
 pub mod lod;
+pub mod map;
+mod maps;
+mod pick;
+mod player;
+mod region;
 mod rings;
+pub mod structure;
+mod text;
+mod watch;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub use biome::{BiomeId, BiomeMap, BiomeSection, Biomes, PLAINS};
+pub use block_entities::{
+    Banner, BannerLayer, BlockEntity, BlockEntityKind, DecoratedPot, Profile, Sign, SignText, Skull,
+};
+pub use chunks::ChunkSet;
+pub use emission::light_level;
 pub use entities::{
-    Billboard, BlockDisplay, Display, Entity, EntityKind, EntityStats, ItemDisplay, ItemFrame,
-    ItemStack, Painting,
+    Billboard, BlockDisplay, Display, Entity, EntityKind, EntityStats, ItemBlockData, ItemDisplay,
+    ItemFrame, ItemStack, Painting, PaintingRef, TextAlign, TextDisplay,
 };
 pub use grid::{AIR, BlockGrid, BlockId, BlockStates, Section};
-pub use level::LevelInfo;
+pub use level::{ANVIL, LevelInfo, MC_REGION};
 pub use light::{ChunkLight, Light, LightData, Nibbles, SectionLight};
+pub use living::{ArmorStand, Equipment, Mob, MobKind, PlayerData, Pose};
 pub use load::LoadStats;
+pub use maps::{MAP_SIZE, MapPicture, read_map};
+pub use pick::{BlockHit, is_unseen};
+pub use player::Player;
 pub use rings::cumulative;
+pub use text::{TextSpan, TextStyle, parse_color, plain_text, read_component};
+pub use watch::{RegionWatcher, session_locked};
 
 /// A block state such as `minecraft:oak_stairs[facing=north,half=bottom]`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -177,6 +215,17 @@ pub enum WorldError {
     Io(#[from] std::io::Error),
 }
 
+/// A grid moved to another selection ([`World::move_area`], M22 task 1).
+#[derive(Debug)]
+pub struct MovedArea {
+    /// The moved grid.
+    pub grid: BlockGrid,
+    /// The chunks the new selection added, read from the save (sorted).
+    pub entering: Vec<(i32, i32)>,
+    /// What reading them found.
+    pub stats: LoadStats,
+}
+
 /// Handle to an opened Minecraft save folder.
 #[derive(Debug)]
 pub struct World {
@@ -212,6 +261,88 @@ impl World {
         &self.info
     }
 
+    /// The player's saved position and look: `level.dat` `Data.Player`, else the newest
+    /// player file (`players/data/*.dat` in 26.x, `playerdata/*.dat` before). Read on each
+    /// call (the game may have saved since [`Self::open`]).
+    pub fn player(&self) -> Result<Option<Player>, WorldError> {
+        player::read(&self.root)
+    }
+
+    /// Watches the region files of `selection`'s chunks in `dim` (see [`RegionWatcher`]).
+    /// A dimension without a region folder yet watches where the game would create it.
+    pub fn watch(&self, dim: Dimension, selection: &Selection) -> RegionWatcher {
+        let dir = self
+            .region_dir(dim)
+            .unwrap_or_else(|| dim.region_dirs(&self.root)[0].clone());
+        RegionWatcher::new(dir, selection)
+    }
+
+    /// Reads `chunks` of `dim` again into `grid` (after the game saved them): their old
+    /// blocks, light and biomes are replaced; chunks outside the grid's selection are
+    /// ignored. Existing block-state and biome ids stay valid.
+    pub fn reload_chunks(
+        &self,
+        dim: Dimension,
+        grid: &mut BlockGrid,
+        chunks: &[(i32, i32)],
+    ) -> Result<LoadStats, WorldError> {
+        match self.region_dir(dim) {
+            Some(dir) => load::reload(&dir, grid, chunks),
+            None => {
+                for &(cx, cz) in chunks {
+                    grid.clear_chunk(cx, cz);
+                }
+                Ok(LoadStats {
+                    missing: chunks.len(),
+                    ..LoadStats::default()
+                })
+            }
+        }
+    }
+
+    /// `far` moved to `area` around the detail grid `detail` it had (M22 task 1): chunks
+    /// keeping or coarsening their level come from its columns, chunks the old detail area
+    /// held from `detail`'s blocks, and only the rest is read. New ids are interned into
+    /// `states` and `biomes`. Returns the far terrain and how many chunks were read.
+    pub fn move_far(
+        &self,
+        dim: Dimension,
+        far: &lod::FarTerrain,
+        area: lod::FarArea,
+        detail: &BlockGrid,
+        states: &mut BlockStates,
+        biomes: &mut Biomes,
+    ) -> Result<(lod::FarTerrain, usize), WorldError> {
+        let dir = self.region_dir(dim);
+        lod::moved(dir.as_deref(), far, area, detail, states, biomes)
+    }
+
+    /// `grid` moved to `selection` (M22 task 1): the chunks both cover keep what they have
+    /// ([`BlockGrid::moved`]) and only the chunks `selection` adds are read.
+    pub fn move_area(
+        &self,
+        dim: Dimension,
+        grid: &BlockGrid,
+        selection: Selection,
+    ) -> Result<MovedArea, WorldError> {
+        let old = grid
+            .selection()
+            .chunks()
+            .collect::<std::collections::HashSet<_>>();
+        let entering: Vec<(i32, i32)> = {
+            let mut e: Vec<_> = selection.chunks().filter(|c| !old.contains(c)).collect();
+            e.sort_unstable();
+            e
+        };
+        let mut moved = grid.moved(selection);
+        let stats = self.reload_chunks(dim, &mut moved, &entering)?;
+        Ok(MovedArea {
+            grid: moved,
+            entering,
+            stats,
+        })
+    }
+
     /// Region folder of `dim`, if it exists (new layout preferred).
     pub fn region_dir(&self, dim: Dimension) -> Option<PathBuf> {
         dim.region_dirs(&self.root).into_iter().find(|d| d.is_dir())
@@ -224,18 +355,99 @@ impl World {
             .filter(|d| d.is_dir())
     }
 
-    /// Reads the supported entities (paintings, item frames, glow item frames, block and item
-    /// displays) whose position is inside `selection`. A dimension without an entity folder
-    /// has no entities; unreadable chunks and entities are counted in [`EntityStats`].
+    /// Reads the supported entities (paintings, item frames, glow item frames, block, item and
+    /// text displays; since M17 armor stands and the mobs of [`MobKind`]) whose position is
+    /// inside `selection`, and the pictures of framed maps ([`ItemStack::map`], from the
+    /// save's map files). Painting variants the save's enabled datapacks define are resolved
+    /// into [`PaintingRef::Inline`]. A dimension without an entity folder has no entities,
+    /// unless the save is older than 20w45a: its entities are read from the chunks (M18
+    /// task 7; saves without a data version, before 1.9, too). Unreadable chunks and entities are counted in [`EntityStats`].
     pub fn load_entities(
         &self,
         dim: Dimension,
         selection: &Selection,
     ) -> Result<(Vec<Entity>, EntityStats), WorldError> {
-        match self.entity_dir(dim) {
-            Some(dir) => entities::load(&dir, selection),
+        let in_chunks = self
+            .info
+            .data_version
+            .is_none_or(|v| v < legacy::ENTITY_FILES);
+        let dir = self
+            .entity_dir(dim)
+            .or_else(|| self.region_dir(dim).filter(|_| in_chunks));
+        self.entities_from(dir, |dir| entities::load(dir, selection))
+    }
+
+    /// [`Self::load_entities`] reading only the entity chunks `chunks` (the chunks an area
+    /// that moves takes in, M22 task 1); entities outside `selection` are left out.
+    pub fn load_entities_in(
+        &self,
+        dim: Dimension,
+        selection: &Selection,
+        chunks: &[(i32, i32)],
+    ) -> Result<(Vec<Entity>, EntityStats), WorldError> {
+        let in_chunks = self
+            .info
+            .data_version
+            .is_none_or(|v| v < legacy::ENTITY_FILES);
+        let dir = self
+            .entity_dir(dim)
+            .or_else(|| self.region_dir(dim).filter(|_| in_chunks));
+        self.entities_from(dir, |dir| {
+            entities::load_in(dir, selection, chunks.iter().copied())
+        })
+    }
+
+    fn entities_from(
+        &self,
+        dir: Option<PathBuf>,
+        read: impl FnOnce(&Path) -> Result<(Vec<Entity>, EntityStats), WorldError>,
+    ) -> Result<(Vec<Entity>, EntityStats), WorldError> {
+        match dir {
+            Some(dir) => {
+                let (mut entities, mut stats) = read(&dir)?;
+                stats.maps = maps::attach(&self.root, &mut entities);
+                self.resolve_paintings(&mut entities);
+                Ok((entities, stats))
+            }
             None => Ok((Vec::new(), EntityStats::default())),
         }
+    }
+
+    /// Replaces painting variant ids that the save's datapacks define with the variant.
+    fn resolve_paintings(&self, entities: &mut [Entity]) {
+        let has_ids = entities.iter().any(|e| {
+            matches!(&e.kind, EntityKind::Painting(p) if matches!(p.variant, Some(PaintingRef::Id(_))))
+        });
+        if !has_ids {
+            return;
+        }
+        let level = player::decode::<fastnbt::Value>(&self.root.join("level.dat")).ok();
+        let packs = datapacks::enabled(&self.root, level.as_ref());
+        if packs.is_empty() {
+            return;
+        }
+        let variants = datapacks::painting_variants(&packs);
+        for e in entities {
+            if let EntityKind::Painting(p) = &mut e.kind
+                && let Some(PaintingRef::Id(id)) = &p.variant
+            {
+                let key = if id.contains(':') {
+                    id.clone()
+                } else {
+                    format!("minecraft:{id}")
+                };
+                if let Some(v) = variants.get(&key) {
+                    p.variant = Some(PaintingRef::Inline(v.clone()));
+                }
+            }
+        }
+    }
+
+    /// The save's players in `dim` standing inside `selection` (M17): `level.dat`'s
+    /// `Data.Player` and every player file, once per UUID, as [`EntityKind::Player`]
+    /// entities. Unreadable files are logged and skipped.
+    pub fn load_players(&self, dim: Dimension, selection: &Selection) -> Vec<Entity> {
+        player::load_players(&self.root, dim, selection)
     }
 
     /// Chunks saved around the chunk `center` (chunk x, z), by Chebyshev distance: element
@@ -255,20 +467,91 @@ impl World {
     }
 
     /// Reads the far terrain of `area` in `dim` (M8 task 4): one [`lod::Column`] per far
-    /// column of every saved, fully generated chunk, interning the blocks into `states`
-    /// (pass the detail grid's table so ids are shared). `progress(done, total)` is called
-    /// after each group of regions.
+    /// column of every saved, fully generated chunk, interning the blocks into `states` and
+    /// the column biomes into `biomes` (pass the detail grid's tables so ids are shared).
+    /// `progress(done, total)` is called after each group of regions.
     pub fn load_far(
         &self,
         dim: Dimension,
         area: &lod::FarArea,
         states: &mut BlockStates,
+        biomes: &mut Biomes,
         progress: impl FnMut(usize, usize),
     ) -> Result<(lod::FarTerrain, lod::FarStats), WorldError> {
         let dir = self
             .region_dir(dim)
             .ok_or(WorldError::NoDimension(dim.id()))?;
-        lod::load(&dir, area, states, progress)
+        lod::load(&dir, area, None, states, biomes, progress)
+    }
+
+    /// `far` with `chunks` of `dim` read again after the game saved them (M22 task 5): the
+    /// far area's other chunks are kept as they are; chunks outside it or in its detail
+    /// set are ignored. New block states and biomes are interned into `states` and
+    /// `biomes` (a caller that can't take new ids compares their lengths).
+    pub fn reload_far(
+        &self,
+        dim: Dimension,
+        far: &lod::FarTerrain,
+        chunks: &[(i32, i32)],
+        states: &mut BlockStates,
+        biomes: &mut Biomes,
+    ) -> Result<lod::FarTerrain, WorldError> {
+        match self.region_dir(dim) {
+            Some(dir) => lod::reload(&dir, far, chunks, states, biomes),
+            None => Ok(far.clone()),
+        }
+    }
+
+    /// [`Self::load_far`] around a detail chunk set (M18 task 2): `detail`'s chunks are left
+    /// out of `area` and recorded in the far terrain ([`lod::FarTerrain::in_detail`]).
+    pub fn load_far_around(
+        &self,
+        dim: Dimension,
+        area: &lod::FarArea,
+        detail: &ChunkSet,
+        states: &mut BlockStates,
+        biomes: &mut Biomes,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<(lod::FarTerrain, lod::FarStats), WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        lod::load(&dir, area, Some(detail), states, biomes, progress)
+    }
+
+    /// How many of `set`'s chunks the save has, from region headers like
+    /// [`Self::chunk_rings`] (chunks that aren't fully generated count too).
+    pub fn saved_chunks(&self, dim: Dimension, set: &ChunkSet) -> Result<u64, WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        rings::saved_in(&dir, set)
+    }
+
+    /// Reads region `region` of `dim` as one map tile at far-terrain `level` (0–4; M18 task
+    /// 1): the top column of every `2ⁿ × 2ⁿ` blocks of its saved, fully generated chunks,
+    /// interning blocks into `states` and biomes into `biomes`.
+    pub fn load_map_region(
+        &self,
+        dim: Dimension,
+        region: (i32, i32),
+        level: u8,
+        states: &mut BlockStates,
+        biomes: &mut Biomes,
+    ) -> Result<map::MapRegion, WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        map::load_region(&dir, region, level, states, biomes)
+    }
+
+    /// Region files of `dim` (`r.<x>.<z>.mca`), sorted; none when the dimension has no
+    /// region folder.
+    pub fn map_regions(&self, dim: Dimension) -> Result<Vec<(i32, i32)>, WorldError> {
+        match self.region_dir(dim) {
+            Some(dir) => map::list_regions(&dir),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Reads every block in `selection` of `dim` into a [`BlockGrid`].
@@ -285,7 +568,23 @@ impl World {
         let dir = self
             .region_dir(dim)
             .ok_or(WorldError::NoDimension(dim.id()))?;
-        load::load(&dir, selection, progress)
+        load::load(&dir, selection, None, progress)
+    }
+
+    /// [`Self::load`] reading only the chunks of `selection` that are in `only` (a free-shape
+    /// selection, M18 task 2; pass its bounding box, [`ChunkSet::selection`]). The other
+    /// chunks stay air and take no memory.
+    pub fn load_only(
+        &self,
+        dim: Dimension,
+        selection: &Selection,
+        only: &ChunkSet,
+        progress: impl FnMut(usize, usize),
+    ) -> Result<(BlockGrid, LoadStats), WorldError> {
+        let dir = self
+            .region_dir(dim)
+            .ok_or(WorldError::NoDimension(dim.id()))?;
+        load::load(&dir, selection, Some(only), progress)
     }
 }
 

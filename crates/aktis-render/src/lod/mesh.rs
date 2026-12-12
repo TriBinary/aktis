@@ -13,7 +13,7 @@
 //! in 16 bits and the preview draws one instance per tile instead of one per chunk.
 
 use aktis_world::BlockId;
-use aktis_world::lod::{Column, FarChunk, FarTerrain, side};
+use aktis_world::lod::{Column, FarChunk, FarTerrain, Gap, MAX_GAPS, column_gaps, side};
 use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Vec3};
 
@@ -82,6 +82,29 @@ impl FarTile {
 pub struct FarMesh {
     /// Tiles with geometry, sorted by region.
     pub tiles: Vec<FarTile>,
+    /// Which chunks of the far square hold far terrain (the preview's water plane stays out
+    /// of them when it is only outside the loaded terrain, M13 task 2).
+    pub chunks: ChunkMask,
+}
+
+/// One byte per chunk of a square of chunks: 1 where far terrain is loaded.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ChunkMask {
+    /// Chunk x, z of the square's corner.
+    pub corner: (i32, i32),
+    /// Chunks per side (0 = no far terrain).
+    pub side: u32,
+    /// `side × side` bytes, row by row (z), 1 = loaded.
+    pub bytes: Vec<u8>,
+}
+
+impl ChunkMask {
+    /// Whether chunk `(cx, cz)` holds far terrain.
+    pub fn contains(&self, cx: i32, cz: i32) -> bool {
+        let (i, j) = (cx - self.corner.0, cz - self.corner.1);
+        let n = self.side as i32;
+        (0..n).contains(&i) && (0..n).contains(&j) && self.bytes[(j * n + i) as usize] != 0
+    }
 }
 
 impl FarMesh {
@@ -104,6 +127,7 @@ impl FarMesh {
             })
             .sum::<usize>() as u64
             + (self.tiles.capacity() * std::mem::size_of::<FarTile>()) as u64
+            + self.chunks.bytes.capacity() as u64
     }
 }
 
@@ -119,11 +143,132 @@ pub fn surface(c: &Column, palette: &LodPalette) -> Option<(i32, u16)> {
     }
 }
 
+/// One solid span of a far column (M22 task 4, ADR 0052): a box from the bottom of block
+/// `bottom` to the top of block `top`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    /// Lowest block ([`WALL_BOTTOM`] for the lowest span, unless a gap reaches the bottom).
+    pub bottom: i32,
+    /// Highest block.
+    pub top: i32,
+    /// The block at `top` (its top face and walls take its colour).
+    pub state: BlockId,
+    /// The block at `bottom` when a gap lies under the span (its underside), else `None`.
+    pub under: Option<BlockId>,
+}
+
+/// A column's spans from the top down (at most [`MAX_GAPS`] + 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spans {
+    list: [Span; MAX_GAPS + 1],
+    len: u8,
+}
+
+impl Spans {
+    /// The spans, from the top down.
+    pub fn as_slice(&self) -> &[Span] {
+        &self.list[..usize::from(self.len)]
+    }
+}
+
+/// The spans of a column with `gaps` (its gaps from the top down): the first from its
+/// surface ([`surface`]) down to its first gap, one more under each gap that has ground, the
+/// last down to [`WALL_BOTTOM`]. `None` for an empty column.
+pub fn spans(c: &Column, gaps: &[Gap], palette: &LodPalette) -> Option<Spans> {
+    let (top, state) = surface(c, palette)?;
+    let blank = Span {
+        bottom: WALL_BOTTOM,
+        top,
+        state,
+        under: None,
+    };
+    let mut out = Spans {
+        list: [blank; MAX_GAPS + 1],
+        len: 1,
+    };
+    for g in gaps.iter().take(MAX_GAPS) {
+        let i = usize::from(out.len) - 1;
+        // A gap above the surface can't be (gaps lie under the ground); skip bad data.
+        if i32::from(g.hi) >= out.list[i].top {
+            continue;
+        }
+        out.list[i].bottom = i32::from(g.hi) + 1;
+        out.list[i].under = Some(g.roof);
+        if !g.has_ground() {
+            break;
+        }
+        out.list[i + 1] = Span {
+            bottom: WALL_BOTTOM,
+            top: i32::from(g.lo) - 1,
+            state: g.ground,
+            under: None,
+        };
+        out.len += 1;
+    }
+    Some(out)
+}
+
+/// The parts of `[lo, hi)` not covered by `cover` (sorted, disjoint `[lo, hi)` runs).
+fn uncovered(lo: i32, hi: i32, cover: &[(i32, i32)]) -> Vec<(i32, i32)> {
+    let mut out = Vec::new();
+    let mut at = lo;
+    for &(a, b) in cover {
+        if b <= at {
+            continue;
+        }
+        if a >= hi {
+            break;
+        }
+        if a > at {
+            out.push((at, a));
+        }
+        at = at.max(b);
+    }
+    if at < hi {
+        out.push((at, hi));
+    }
+    out
+}
+
+/// What every one of `neighbours` covers (`None` = not far terrain: nothing), as sorted
+/// `[lo, hi)` runs of block faces.
+fn covered(neighbours: &[Option<Spans>]) -> Vec<(i32, i32)> {
+    let mut cover: Option<Vec<(i32, i32)>> = None;
+    for n in neighbours {
+        let Some(n) = n else {
+            return Vec::new();
+        };
+        let mut runs: Vec<(i32, i32)> =
+            n.as_slice().iter().map(|s| (s.bottom, s.top + 1)).collect();
+        runs.reverse();
+        cover = Some(match cover {
+            None => runs,
+            Some(c) => {
+                let mut out = Vec::new();
+                let (mut i, mut j) = (0, 0);
+                while i < c.len() && j < runs.len() {
+                    let (lo, hi) = (c[i].0.max(runs[j].0), c[i].1.min(runs[j].1));
+                    if lo < hi {
+                        out.push((lo, hi));
+                    }
+                    if c[i].1 < runs[j].1 {
+                        i += 1;
+                    } else {
+                        j += 1;
+                    }
+                }
+                out
+            }
+        });
+    }
+    cover.unwrap_or_default()
+}
+
 /// Meshes every far chunk of `far` with `palette`'s colours.
 pub fn mesh_far(far: &FarTerrain, palette: &LodPalette) -> FarMesh {
     let mut tiles: std::collections::BTreeMap<(i32, i32), FarTile> = Default::default();
-    // The column at a world position, if it's far terrain.
-    let column_at = |bx: i32, bz: i32| -> Option<Column> {
+    // The column at a world position and its gaps, if it's far terrain.
+    let column_at = |bx: i32, bz: i32| -> Option<(Column, &[Gap])> {
         let (chunk, cols) = far.get(bx.div_euclid(16), bz.div_euclid(16))?;
         let n = side(chunk.level);
         let step = 16 / n as i32;
@@ -131,22 +276,21 @@ pub fn mesh_far(far: &FarTerrain, palette: &LodPalette) -> FarMesh {
             (bx.rem_euclid(16) / step) as usize,
             (bz.rem_euclid(16) / step) as usize,
         );
-        Some(cols[j * n + i])
+        Some((cols[j * n + i], far.column_gaps(chunk, j * n + i)))
     };
     // Whether a world column lies in the detail area (its water continues far water).
     let area = *far.area();
-    let in_detail = move |bx: i32, bz: i32| {
-        let d = (bx.div_euclid(16) - area.center.0)
-            .abs()
-            .max((bz.div_euclid(16) - area.center.1).abs());
-        d <= area.detail_radius
-    };
+    let in_detail = |bx: i32, bz: i32| far.in_detail(bx.div_euclid(16), bz.div_euclid(16));
     // The opaque surface's height (y of its face, a block top), and the visible top (the
     // water's surface on water columns); `None` for empty columns or no far terrain.
     let heights_at = |bx: i32, bz: i32| -> Option<(i32, i32)> {
-        let c = column_at(bx, bz)?;
+        let (c, _) = column_at(bx, bz)?;
         let (y, _) = surface(&c, palette)?;
         Some((y + 1, i32::from(c.top) + 1))
+    };
+    let spans_at = |bx: i32, bz: i32| -> Option<Spans> {
+        let (c, gaps) = column_at(bx, bz)?;
+        spans(&c, gaps, palette)
     };
     for chunk in far.chunks() {
         let region = (
@@ -160,9 +304,13 @@ pub fn mesh_far(far: &FarTerrain, palette: &LodPalette) -> FarMesh {
         mesh_chunk(
             chunk,
             far.columns(chunk),
+            far.gaps(chunk),
             palette,
-            &heights_at,
-            &in_detail,
+            &Around {
+                heights: &heights_at,
+                spans: &spans_at,
+                in_detail: &in_detail,
+            },
             tile,
         );
     }
@@ -173,15 +321,40 @@ pub fn mesh_far(far: &FarTerrain, palette: &LodPalette) -> FarMesh {
         t.opaque_states.shrink_to_fit();
         t.water_states.shrink_to_fit();
     }
-    FarMesh { tiles }
+    let r = area.far_radius.max(0);
+    let side = if !far.chunks().is_empty() {
+        (2 * r + 1) as u32
+    } else {
+        0
+    };
+    let mut chunks = ChunkMask {
+        corner: (area.center.0 - r, area.center.1 - r),
+        side,
+        bytes: vec![0; (side * side) as usize],
+    };
+    for chunk in far.chunks() {
+        let (i, j) = (chunk.cx - chunks.corner.0, chunk.cz - chunks.corner.1);
+        if (0..side as i32).contains(&i) && (0..side as i32).contains(&j) {
+            chunks.bytes[(j * side as i32 + i) as usize] = 1;
+        }
+    }
+    FarMesh { tiles, chunks }
+}
+
+/// Lookups round a chunk: neighbours' heights (opaque surface top, visible top) and spans,
+/// and whether a block column lies in the detail area.
+struct Around<'a> {
+    heights: &'a dyn Fn(i32, i32) -> Option<(i32, i32)>,
+    spans: &'a dyn Fn(i32, i32) -> Option<Spans>,
+    in_detail: &'a dyn Fn(i32, i32) -> bool,
 }
 
 fn mesh_chunk(
     chunk: &FarChunk,
     cols: &[Column],
+    gaps: &[Gap],
     palette: &LodPalette,
-    heights_at: &impl Fn(i32, i32) -> Option<(i32, i32)>,
-    in_detail: &impl Fn(i32, i32) -> bool,
+    around: &Around<'_>,
     tile: &mut FarTile,
 ) {
     let n = side(chunk.level);
@@ -201,22 +374,17 @@ fn mesh_chunk(
                 i += 1;
                 continue;
             };
+            let color = palette.color_in(state, c.biome);
             let mut end = i + 1;
-            while end < n && surface(&cols[j * n + end], palette) == Some((y, state)) {
+            while end < n && {
+                let e = &cols[j * n + end];
+                surface(e, palette) == Some((y, state)) && palette.color_in(state, e.biome) == color
+            } {
                 end += 1;
             }
             let (x0, x1) = (ox + i as i32 * s, ox + end as i32 * s);
             let (z0, z1) = (oz + j as i32 * s, oz + (j as i32 + 1) * s);
-            push_top(
-                &mut tile.opaque,
-                x0,
-                x1,
-                z0,
-                z1,
-                y + 1,
-                palette.color(state),
-                255,
-            );
+            push_top(&mut tile.opaque, x0, x1, z0, z1, y + 1, color, 255);
             tile.opaque_states.push(state);
             i = end;
         }
@@ -229,44 +397,51 @@ fn mesh_chunk(
                 i += 1;
                 continue;
             }
+            let water = palette.color_in(c.state, c.biome);
             let mut end = i + 1;
-            while end < n && wet(&cols[j * n + end]) && cols[j * n + end].top == c.top {
+            while end < n && {
+                let e = &cols[j * n + end];
+                wet(e) && e.top == c.top && palette.color_in(e.state, e.biome) == water
+            } {
                 end += 1;
             }
             let (x0, x1) = (ox + i as i32 * s, ox + end as i32 * s);
             let (z0, z1) = (oz + j as i32 * s, oz + (j as i32 + 1) * s);
             let top = i32::from(c.top) + 1;
             let start = tile.water.len();
-            push_top(
-                &mut tile.water,
-                x0,
-                x1,
-                z0,
-                z1,
-                top,
-                palette.color(c.state),
-                WATER_ALPHA,
-            );
+            push_top(&mut tile.water, x0, x1, z0, z1, top, water, WATER_ALPHA);
             for v in &mut tile.water[start..] {
                 v.pos[3] |= SURFACE_FLAG;
             }
             tile.water_states.push(c.state);
             i = end;
         }
-        // Walls: down to the lowest neighbour along each edge; water sides down to the floor
-        // where the neighbour's visible top is lower.
+        // Walls: each span's faces that the neighbours along an edge don't all cover; the
+        // undersides and lower tops of spans cut by gaps (M22 task 4); water sides down to
+        // the floor where the neighbour's visible top is lower.
         for i in 0..n {
             let c = cols[j * n + i];
-            let Some((y, state)) = surface(&c, palette) else {
+            let Some(col_spans) = spans(&c, column_gaps(gaps, j * n + i), palette) else {
                 continue;
             };
-            let h = y + 1;
-            let color = palette.color(state);
+            let h = col_spans.as_slice()[0].top + 1;
             let wet = c.is_wet() && palette.is_water(c.state);
             let water_top = i32::from(c.top) + 1;
             let (bx0, bz0) = (wx + i as i32 * s, wz + j as i32 * s);
             let (x0, z0) = (ox + i as i32 * s, oz + j as i32 * s);
             let (x1, z1) = (x0 + s, z0 + s);
+            for (k, span) in col_spans.as_slice().iter().enumerate() {
+                if k > 0 {
+                    let color = palette.color_in(span.state, c.biome);
+                    push_top(&mut tile.opaque, x0, x1, z0, z1, span.top + 1, color, 255);
+                    tile.opaque_states.push(span.state);
+                }
+                if let Some(under) = span.under {
+                    let color = palette.color_in(under, c.biome);
+                    push_bottom(&mut tile.opaque, x0, x1, z0, z1, span.bottom, color);
+                    tile.opaque_states.push(under);
+                }
+            }
             // (direction, the neighbour blocks along the edge)
             let edges: [(u16, Vec<(i32, i32)>); 4] = [
                 (2, (0..s).map(|k| (bx0 + k, bz0 - 1)).collect()),
@@ -275,18 +450,21 @@ fn mesh_chunk(
                 (5, (0..s).map(|k| (bx0 + s, bz0 + k)).collect()),
             ];
             for (dir, blocks) in edges {
-                let neighbours: Vec<Option<(i32, i32)>> =
-                    blocks.iter().map(|&(x, z)| heights_at(x, z)).collect();
-                let low = neighbours
-                    .iter()
-                    .map(|n| n.map_or(WALL_BOTTOM, |(g, _)| g))
-                    .min()
-                    .unwrap_or(WALL_BOTTOM);
-                if low < h {
-                    push_wall(&mut tile.opaque, dir, (x0, x1, z0, z1), low, h, color, 255);
-                    tile.opaque_states.push(state);
+                let near: Vec<Option<Spans>> =
+                    blocks.iter().map(|&(x, z)| (around.spans)(x, z)).collect();
+                let cover = covered(&near);
+                for span in col_spans.as_slice() {
+                    let color = palette.color_in(span.state, c.biome);
+                    for (lo, hi) in uncovered(span.bottom, span.top + 1, &cover) {
+                        push_wall(&mut tile.opaque, dir, (x0, x1, z0, z1), lo, hi, color, 255);
+                        tile.opaque_states.push(span.state);
+                    }
                 }
-                if wet && !blocks.iter().any(|&(x, z)| in_detail(x, z)) {
+                if wet && !blocks.iter().any(|&(x, z)| (around.in_detail)(x, z)) {
+                    let neighbours: Vec<Option<(i32, i32)>> = blocks
+                        .iter()
+                        .map(|&(x, z)| (around.heights)(x, z))
+                        .collect();
                     // Down to the lowest visible neighbour top, not below this floor.
                     let low_top = neighbours
                         .iter()
@@ -295,7 +473,7 @@ fn mesh_chunk(
                         .unwrap_or(h)
                         .max(h);
                     if low_top < water_top {
-                        let water = palette.color(c.state);
+                        let water = palette.color_in(c.state, c.biome);
                         let start = tile.water.len();
                         push_wall(
                             &mut tile.water,
@@ -378,6 +556,18 @@ fn push_top(
     );
 }
 
+/// An underside (facing down) at `y`.
+fn push_bottom(out: &mut Vec<FarVertex>, x0: i32, x1: i32, z0: i32, z1: i32, y: i32, c: LinearRgb) {
+    push_quad(
+        out,
+        [[x0, y, z0], [x0, y, z1], [x1, y, z1], [x1, y, z0]],
+        Vec3::NEG_Y,
+        0,
+        srgb8(c),
+        255,
+    );
+}
+
 fn push_wall(
     out: &mut Vec<FarVertex>,
     dir: u16,
@@ -431,6 +621,7 @@ mod tests {
             state,
             floor: top,
             floor_state: AIR,
+            biome: aktis_world::PLAINS,
         }
     }
 
@@ -509,6 +700,80 @@ mod tests {
     }
 
     #[test]
+    fn spans_show_undersides_lower_tops_and_the_walls_a_gap_opens() {
+        // Chunk (0, 0): every column open from y 65 down to 60 (an overhang over sand);
+        // chunk (1, 0) at +x: solid columns of the same height.
+        let gaps: Vec<Gap> = (0..256u16)
+            .map(|column| Gap {
+                column,
+                hi: 65,
+                lo: 60,
+                roof: STONE,
+                ground: SAND,
+            })
+            .collect();
+        let far = FarTerrain::from_chunks_with_gaps(
+            area(),
+            [
+                (0, 0, 0, vec![dry(70, STONE); 256], gaps),
+                (1, 0, 0, vec![dry(70, STONE); 256], Vec::new()),
+            ],
+        );
+        let p = palette();
+        let (c, cols) = far.get(0, 0).unwrap();
+        let s = spans(&cols[0], far.column_gaps(c, 0), &p).unwrap();
+        assert_eq!(
+            s.as_slice(),
+            [
+                Span {
+                    bottom: 66,
+                    top: 70,
+                    state: STONE,
+                    under: Some(STONE)
+                },
+                Span {
+                    bottom: WALL_BOTTOM,
+                    top: 59,
+                    state: SAND,
+                    under: None
+                }
+            ]
+        );
+        let mesh = mesh_far(&far, &p);
+        let t = &mesh.tiles[0];
+        check_winding(&t.opaque);
+        let q = quads(&t.opaque);
+        let b = |y: i32| (y + Y_BIAS) as u16;
+        let n = |f: &dyn Fn(&(u16, u16, u16)) -> bool| q.iter().filter(|q| f(q)).count();
+        assert_eq!(n(&|q| q.0 == 0), 256, "an underside per column at 66");
+        assert!(q.iter().filter(|q| q.0 == 0).all(|q| q.1 == b(66)));
+        assert_eq!(
+            n(&|q| q.0 == 1 && q.1 == b(60)),
+            256,
+            "a sand top per column"
+        );
+        // The solid chunk's west side shows only the gap's height: 16 walls 60..66.
+        assert_eq!(n(&|q| q.0 == 4 && (q.1, q.2) == (b(60), b(66))), 16);
+        // The open chunk's east side is covered (only the solid chunk's outer east shows);
+        // its other sides show both spans.
+        assert_eq!(n(&|q| q.0 == 5), 16);
+        assert_eq!(
+            n(&|q| q.0 == 5 && (q.1, q.2) == (b(WALL_BOTTOM), b(71))),
+            16
+        );
+        assert_eq!(n(&|q| q.0 == 2 && (q.1, q.2) == (b(66), b(71))), 16);
+        assert_eq!(
+            n(&|q| q.0 == 2 && (q.1, q.2) == (b(WALL_BOTTOM), b(60))),
+            16
+        );
+        assert_eq!(
+            n(&|q| q.0 == 2 && (q.1, q.2) == (b(WALL_BOTTOM), b(71))),
+            16
+        );
+        assert_eq!(t.opaque_states.len(), q.len());
+    }
+
+    #[test]
     fn walls_go_down_to_the_lowest_neighbour_only() {
         // A high chunk (top 70) next to a low one (top 60) at +x, both level 0.
         let far = FarTerrain::from_chunks(
@@ -568,6 +833,7 @@ mod tests {
             state: WATER,
             floor: 50,
             floor_state: SAND,
+            biome: aktis_world::PLAINS,
         };
         let mut cols = vec![wet; 256];
         cols[255] = Column::EMPTY;

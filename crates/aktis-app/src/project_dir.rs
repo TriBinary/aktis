@@ -2,6 +2,7 @@
 //! (later) renders, exports, queue and autosave live. Layout: `docs/subsystems/scene.md` →
 //! "Project format 2"; behaviour: `docs/subsystems/app.md` → "Project files".
 
+use crate::strings::{fill, tr};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -33,6 +34,27 @@ impl Location {
             Self::Folder(root) => root.join(FILE_NAME),
             Self::Legacy(file) => file.clone(),
         }
+    }
+}
+
+/// Extensions an open dialog accepts for a project where projects are picked as files
+/// ([`PICKS_FILES`]): the `.aktis` package, or the project file inside a folder the system
+/// doesn't show as a package (a build run without the app bundle).
+pub const PICK_EXTENSIONS: [&str; 2] = [FOLDER_EXTENSION, "toml"];
+
+/// Whether open dialogs pick a project as a file: on macOS, where the app bundle declares
+/// `.aktis` a document package (ADR 0047) and folder pickers can't choose packages.
+pub const PICKS_FILES: bool = cfg!(target_os = "macos");
+
+/// Shows `dialog` to pick a project: a file with [`PICK_EXTENSIONS`] on macOS, else a
+/// folder. [`locate`] takes either answer.
+pub fn pick_project(dialog: rfd::FileDialog) -> Option<PathBuf> {
+    if PICKS_FILES {
+        dialog
+            .add_filter(tr().aktis_project, &PICK_EXTENSIONS)
+            .pick_file()
+    } else {
+        dialog.pick_folder()
     }
 }
 
@@ -81,7 +103,7 @@ pub fn safe_name(name: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_matches('.').trim();
     if trimmed.is_empty() {
-        "Untitled".to_owned()
+        tr().untitled.to_owned()
     } else {
         trimmed.to_owned()
     }
@@ -145,7 +167,7 @@ fn strip_toml(name: &str) -> String {
 /// ("Castle"), a format-1 file's name ("flyover.aktis.toml"), or "Untitled".
 pub fn display_name(file: Option<&Path>) -> String {
     let Some(file) = file else {
-        return "Untitled".to_owned();
+        return tr().untitled.to_owned();
     };
     if let Some(name) = root_of(file).and_then(Path::file_name) {
         let name = name.to_string_lossy();
@@ -270,11 +292,11 @@ pub fn stem(path: &Path) -> String {
 }
 
 /// Copies the project at `path` (a project folder or a format-1 file) beside it as
-/// "<name> copy" (then "<name> copy 2" …). A folder is copied whole, except its autosave.
+/// `"<name> copy"` (then `"<name> copy 2"` …). A folder is copied whole, except its autosave.
 /// Returns the copy's path.
 pub fn duplicate(path: &Path) -> anyhow::Result<PathBuf> {
     let parent = path.parent().unwrap_or(Path::new("."));
-    let name = format!("{} copy", stem(path));
+    let name = fill(tr().name_copy, &[("name", &(stem(path)))]);
     if path.is_dir() {
         let to = free_path(parent, &name, folder_path);
         copy_dir(path, &to).with_context(|| format!("can't copy to {}", to.display()))?;
@@ -404,6 +426,22 @@ mod tests {
             Some(Path::new("/p/C.aktis"))
         );
         assert_eq!(root_of(Path::new("/p/flyover.aktis.toml")), None);
+    }
+
+    /// M21 task 8 (ADR 0047): the file picker used on macOS accepts a `.aktis` package and
+    /// the project file inside a plain folder, and both open the same project.
+    #[test]
+    fn a_picked_package_or_its_file_opens_the_folder() {
+        let ext = |p: &Path| p.extension().unwrap().to_str().unwrap().to_owned();
+        let dir = temp("pick");
+        let root = dir.join("Tower.aktis");
+        let file = save(&root, &ProjectFile::default()).unwrap();
+        for picked in [&root, &file] {
+            assert!(PICK_EXTENSIONS.contains(&ext(picked).as_str()));
+            assert_eq!(locate(picked).unwrap(), Location::Folder(root.clone()));
+        }
+        assert_eq!(PICKS_FILES, cfg!(target_os = "macos"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

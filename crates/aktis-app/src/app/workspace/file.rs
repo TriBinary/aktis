@@ -1,6 +1,7 @@
 //! Project files from the workspace: snapshots, unsaved changes, New/Open/Save, the title.
 
 use super::*;
+use crate::strings::{fill, tr};
 
 impl AktisApp {
     /// The current state as a project file: the open project's world when it couldn't be
@@ -23,13 +24,20 @@ impl AktisApp {
                 bounces: pt.max_bounces,
                 pbr: pt.pbr,
                 denoise: self.denoise_settings.enabled,
+                temporal_denoise: self.denoise_settings.temporal,
+                lighting: crate::pt_panel::Lighting::of(pt),
+                snapshot_every: self.snapshot_every,
+                dump_every: self.dump_every,
+                pass_pngs: self.pass_pngs,
                 shader_pack: self.chosen_shader_pack(),
+                shader_options: self.shader_options.clone(),
             },
             scene: self.scene.clone(),
             timeline: self.timeline.clone(),
             canvas: self.canvas,
             output: self.output.clone(),
             views: self.views.clone(),
+            variants: self.variants.clone(),
         }
         .normalized()
     }
@@ -54,7 +62,14 @@ impl AktisApp {
         if let Some(r) = request {
             world.game_folder = self.project.instance_for_jar(&r.jar);
             world.jar = Some(r.jar.clone());
-            world.save = Some(r.world.clone());
+            match r.structure {
+                Some(options) => {
+                    world.structure = Some(r.world.clone());
+                    world.floor = options.floor;
+                    world.save = self.project.settings.world.clone();
+                }
+                None => world.save = Some(r.world.clone()),
+            }
             world.set_selection(&SelectionSettings {
                 center: r.center,
                 radius: r.radius,
@@ -62,8 +77,12 @@ impl AktisApp {
                 min_y: r.min_y,
                 max_y: r.max_y,
                 memory_budget_gb: r.memory_budget_gb,
+                chunks: r.chunks.as_deref().cloned(),
             });
             world.max_texture_size = r.max_texture_size;
+            world.set_look(r.look);
+            world.watch = self.project.settings.watch;
+            world.mods = self.project.settings.mods;
             let packs = PacksSection {
                 enabled: r.packs.iter().rev().cloned().collect(),
             };
@@ -73,8 +92,13 @@ impl AktisApp {
         world.game_folder = settings.instance.clone();
         world.jar = self.project.chosen_jar();
         world.save = settings.world.clone();
+        world.structure = settings.structure.clone();
+        world.floor = settings.floor;
         world.set_selection(&settings.selection);
         world.max_texture_size = aktis_assets::clamp_texture_size_cap(settings.max_texture_size);
+        world.set_look(settings.look);
+        world.watch = settings.watch;
+        world.mods = settings.mods;
         let packs = PacksSection {
             enabled: settings
                 .instance
@@ -117,41 +141,42 @@ impl AktisApp {
             self.save_project();
         }
     }
-    /// New/Open: asks about unsaved changes first.
+    /// New/Open: since M21 task 7b the project opens in a new tab and the open one stays
+    /// (`tabs.rs`), so nothing is asked; not while a render runs.
     pub(in crate::app) fn request_replace(&mut self, action: ReplaceProject) {
         if self.job_active() {
-            self.project_notes = vec![(
-                false,
-                "Finish or cancel the render job before opening another project.".to_owned(),
-            )];
+            self.project_notes = vec![(false, tr().a_render_is_running.to_owned())];
             return;
         }
-        if self.has_unsaved_changes() {
-            self.confirm = Some(action);
-        } else {
-            self.replace_project(action);
+        self.replace_project(action);
+    }
+    /// Projects double-clicked in Finder (M23 task 4, ADR 0047): each opens in a new tab,
+    /// or its tab comes to the front; nothing is asked.
+    pub(in crate::app) fn open_finder_documents(&mut self) {
+        for path in crate::open_documents::take() {
+            log::info!("opening {} from Finder", path.display());
+            self.request_replace(ReplaceProject::OpenPath(path));
         }
     }
-    /// The "Save changes?" dialog for a pending New/Open.
+    /// The "Save changes?" dialog for closing a project.
     pub(in crate::app) fn confirm_ui(&mut self, ctx: &egui::Context) {
         let Some(action) = self.confirm.clone() else {
             return;
         };
         let name = project_dir::display_name(self.project_path.as_deref());
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("unsaved_changes")).show(ctx, |ui| {
+        let modal = theme::modal(ctx, egui::Id::unique("unsaved_changes")).show(ctx, |ui| {
             ui.set_max_width(360.0);
-            ui.heading(format!("Save changes to {name}?"));
-            ui.label("Your changes are lost if you don't save them.");
+            ui.heading(fill(tr().save_changes_to, &[("name", &name)]));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Save").clicked() {
+                if ui.add(theme::primary(tr().save)).clicked() {
                     answer = Some(true);
                 }
-                if ui.button("Don't Save").clicked() {
+                if ui.button(tr().don_t_save).clicked() {
                     answer = Some(false);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr().cancel).clicked() {
                     self.confirm = None;
                 }
             });
@@ -178,6 +203,21 @@ impl AktisApp {
         });
         match read {
             Ok((project, file)) => {
+                // Already open: bring its tab to the front.
+                match self.open_tab_of(&file) {
+                    Some(None) => {
+                        self.screen = Screen::Workspace;
+                        return;
+                    }
+                    Some(Some(i)) => {
+                        self.switch_project(i);
+                        return;
+                    }
+                    None => {}
+                }
+                if !self.make_room_for_project() {
+                    return;
+                }
                 self.apply_project(project, Some(file.clone()), true);
                 self.offer_recovery(Some(&file));
                 self.screen = Screen::Workspace;
@@ -201,8 +241,13 @@ impl AktisApp {
             Ok(queue) => queue.unwrap_or_default(),
             Err(e) => {
                 log::warn!("{e:#}");
-                self.project_notes
-                    .push((true, format!("The render queue couldn't be read: {e:#}")));
+                self.project_notes.push((
+                    true,
+                    fill(
+                        tr().the_render_queue_couldn_t_be,
+                        &[("e", &format!("{:#}", e))],
+                    ),
+                ));
                 RenderQueue::default()
             }
         };
@@ -250,22 +295,72 @@ impl AktisApp {
                     dialog = dialog.set_directory(dir);
                 }
                 let picked = if action == ReplaceProject::Open {
-                    dialog.set_title("Open project folder").pick_folder()
+                    project_dir::pick_project(dialog.set_title(tr().open_project))
                 } else {
                     dialog
-                        .set_title("Open project file")
-                        .add_filter("Aktis project", &["toml"])
+                        .set_title(tr().open_project_file)
+                        .add_filter(tr().aktis_project, &["toml"])
                         .pick_file()
                 };
                 if let Some(path) = picked {
                     self.open_path(&path);
                 }
             }
+            ReplaceProject::Close => self.close_front_project(),
             ReplaceProject::Job(id) => match self.queue.get(id).map(|j| j.project()) {
-                Some(Ok(file)) => self.apply_project(file, None, true),
+                Some(Ok(file)) => {
+                    if self.make_room_for_project() {
+                        self.apply_project(file, None, true);
+                    }
+                }
                 Some(Err(e)) => self.project_notes = vec![(true, e)],
                 None => {}
             },
+            ReplaceProject::Structure(path) => {
+                if !self.make_room_for_project() {
+                    return;
+                }
+                self.autosaver.reset();
+                self.reset_untitled();
+                self.mode = ProjectMode::Image;
+                self.screen = Screen::Workspace;
+                self.open_structure(path);
+            }
+        }
+    }
+
+    /// Opens a structure file as the project's world (M18 task 4, ADR 0040), like choosing
+    /// a save: the Project panel shows it and it loads with the chosen instance's jar. The
+    /// camera frames it. Without an instance it waits, with a note.
+    pub(in crate::app) fn open_structure(&mut self, path: PathBuf) {
+        log::info!("opening structure {}", path.display());
+        self.world_override = None;
+        self.project.settings.structure = Some(path);
+        match self.project.settings.request(self.project.instances()) {
+            Some(request) => self.start_load(request, true, None, None),
+            None => {
+                self.project_notes =
+                    vec![(false, tr().choose_an_instance_in_the_project.to_owned())];
+            }
+        }
+    }
+
+    /// File › Open Structure…: picks a structure file and opens it.
+    pub(in crate::app) fn choose_structure(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .set_title(tr().open_structure)
+            .add_filter(tr().structure, &["nbt", "schem", "litematic"]);
+        if let Some(dir) = self
+            .project
+            .settings
+            .structure
+            .as_deref()
+            .and_then(std::path::Path::parent)
+        {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.open_structure(path);
         }
     }
 
@@ -288,21 +383,33 @@ impl AktisApp {
         self.autosaver.reset();
         self.mode = file.mode;
         self.views = file.views.clone();
+        self.variants = file.variants.clone();
         self.scene = file.scene.clone();
         self.timeline = file.timeline.clone();
         self.canvas = file.canvas;
         self.camera_override = CameraOverride::default();
         self.playhead = animate::snap(&self.timeline, self.timeline.in_point);
-        self.history.reset(&self.scene, &self.timeline, self.canvas);
+        self.history.reset(
+            &self.scene,
+            &self.timeline,
+            self.canvas,
+            &self.views,
+            &self.variants,
+        );
+        self.reset_view_pictures(
+            path.as_deref()
+                .and_then(project_dir::root_of)
+                .map(Path::to_owned),
+        );
         self.playback.pause();
         self.output = file.output.clone();
-        self.engine = file.engine.kind;
+        self.apply_render_settings(&file.engine);
         self.shader_pack_override = None;
-        let pt = &mut self.session.path_tracer.settings;
-        pt.target_spp = file.engine.spp;
-        pt.max_bounces = file.engine.bounces;
-        pt.pbr = file.engine.pbr;
-        self.denoise_settings.enabled = file.engine.denoise;
+        self.shader_options = file.engine.shader_options.clone();
+        self.shader_options_applied = self.shader_options.clone();
+        self.shader_options_edited = None;
+        self.shader_options_seeded.clear();
+        self.pack_options.path.clear();
         self.session.viewport.invalidate();
 
         // Project panel: the instance by game folder, else by jar.
@@ -315,9 +422,9 @@ impl AktisApp {
         if let Some(dir) = &file.world.game_folder
             && !self.project.has_instance(dir)
         {
-            notes.push(format!(
-                "Minecraft instance not found in the Project panel: {} (add its folder there to choose other worlds).",
-                dir.display()
+            notes.push(fill(
+                tr().minecraft_instance_not_found_in_the,
+                &[("dir", &dir.display())],
             ));
         }
         self.project.set_choices(
@@ -325,15 +432,23 @@ impl AktisApp {
             file.world.save.clone(),
             file.world.selection(),
             file.world.max_texture_size,
+            file.world.look(),
+            file.world.watch,
             file.packs.enabled.clone(),
         );
+        self.project.settings.structure = file.world.structure.clone();
+        self.project.settings.floor = file.world.floor;
+        self.project.settings.mods = file.world.mods;
 
         // Shader pack: the instance's choice.
         let key = instance.unwrap_or_default();
         if let Some(pack) = &file.engine.shader_pack
             && !pack.exists()
         {
-            notes.push(format!("Shader pack not found: {}", pack.display()));
+            notes.push(fill(
+                tr().shader_pack_not_found,
+                &[("pack", &pack.display())],
+            ));
         }
         let choice = self.shader_pack_choices.entry(key.clone()).or_default();
         choice.selected = file.engine.shader_pack.clone();
@@ -361,10 +476,7 @@ impl AktisApp {
             }
             Err(missing) => {
                 notes.extend(missing);
-                notes.push(
-                    "The scene, timeline and settings are open. Choose a world in the Project panel and press Load."
-                        .to_owned(),
-                );
+                notes.push(tr().opened_without_its_world_choose_one.to_owned());
                 self.world_override = Some((file.world.clone(), file.packs.clone()));
             }
         }
@@ -395,10 +507,9 @@ impl AktisApp {
                     if written {
                         self.project_notes.push((
                             false,
-                            format!(
-                                "Saved as the project folder {}; the old file {} is unchanged.",
-                                root.display(),
-                                path.display()
+                            fill(
+                                tr().saved_to_old_file_kept,
+                                &[("root", &root.display()), ("path", &path.display())],
                             ),
                         ));
                     }
@@ -430,7 +541,7 @@ impl AktisApp {
             }
         };
         let mut dialog = rfd::FileDialog::new()
-            .set_title("Save project folder")
+            .set_title(tr().save_project_folder)
             .set_file_name(name);
         if let Some(dir) = self.project_dir_parent() {
             dialog = dialog.set_directory(dir);
@@ -451,6 +562,7 @@ impl AktisApp {
                 self.discard_autosave();
                 crate::autosave::remove(&root.join(project_dir::AUTOSAVE));
                 self.project_notes.retain(|(error, _)| !error);
+                self.write_view_pictures(&root);
                 if let Some((w, h, rgba)) = self.shown_pixels()
                     && let Err(e) = project_dir::write_thumbnail(&root, w, h, &rgba)
                 {
@@ -469,6 +581,215 @@ impl AktisApp {
             }
         }
     }
+    /// Takes `engine`'s render settings (engine, samples, bounces, PBR, lighting, denoise,
+    /// snapshots, dumps, pass PNGs); the shader pack and its options are left alone.
+    pub(in crate::app) fn apply_render_settings(&mut self, engine: &EngineSection) {
+        self.engine = engine.kind;
+        let pt = &mut self.session.path_tracer.settings;
+        pt.target_spp = engine.spp;
+        pt.max_bounces = engine.bounces;
+        pt.pbr = engine.pbr;
+        engine.lighting.apply(pt);
+        self.denoise_settings.enabled = engine.denoise;
+        self.denoise_settings.temporal = engine.temporal_denoise;
+        self.snapshot_every = engine.snapshot_every;
+        self.dump_every = engine.dump_every;
+        self.pass_pngs = engine.pass_pngs;
+    }
+
+    /// File › Copy Settings From… (M21 task 4): pick a project, tick groups, Copy. The
+    /// scene's groups are one undo step; Render and Output, like other engine settings,
+    /// aren't undone.
+    pub(in crate::app) fn copy_settings_ui(&mut self, ctx: &egui::Context) {
+        use crate::copy_settings::Group;
+        let Some(mut dialog) = self.copy_settings.take() else {
+            return;
+        };
+        let open = self.open_recent_path();
+        let entries: Vec<(PathBuf, String)> = self
+            .recent
+            .list
+            .iter()
+            .filter(|e| e.exists() && Some(&e.path) != open.as_ref())
+            .map(|e| (e.path.clone(), e.name.clone()))
+            .collect();
+        let mut picked = None;
+        let mut answer = None;
+        let modal = theme::modal(ctx, egui::Id::unique("copy_settings")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.heading(tr().copy_settings);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let label = dialog.source.as_ref().map_or(tr().choose.to_owned(), |p| {
+                    entries
+                        .iter()
+                        .find(|(e, _)| e == p)
+                        .map_or_else(|| project_dir::display_name(Some(p)), |(_, n)| n.clone())
+                });
+                egui::ComboBox::from_id_salt("copy_settings_source")
+                    .selected_text(label)
+                    .width(220.0)
+                    .show_ui(ui, |ui| {
+                        for (path, name) in &entries {
+                            if ui
+                                .selectable_label(dialog.source.as_ref() == Some(path), name)
+                                .clicked()
+                            {
+                                picked = Some(path.clone());
+                            }
+                        }
+                        if entries.is_empty() {
+                            ui.weak(tr().no_projects);
+                        }
+                    });
+                if ui.button(tr().open_dots).clicked()
+                    && let Some(dir) = project_dir::pick_project(
+                        rfd::FileDialog::new().set_title(tr().copy_settings_from),
+                    )
+                {
+                    picked = Some(dir);
+                }
+            });
+            if let Some(Err(e)) = &dialog.read {
+                theme::warn(ui, e.as_str());
+            }
+            let source_mode = match &dialog.read {
+                Some(Ok(p)) => Some(p.mode),
+                _ => None,
+            };
+            ui.add_space(4.0);
+            ui.add_enabled_ui(source_mode.is_some(), |ui| {
+                for (i, g) in Group::ALL.into_iter().enumerate() {
+                    let applies = source_mode.is_none_or(|m| g.applies(self.mode, m));
+                    ui.add_enabled(applies, egui::Checkbox::new(&mut dialog.on[i], g.label()))
+                        .on_disabled_hover_text(tr().video_to_video);
+                }
+            });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let ok = !dialog.chosen(self.mode).is_empty();
+                if ui.add_enabled(ok, theme::primary(tr().copy)).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button(tr().cancel).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if let Some(path) = picked {
+            dialog.read = Some(
+                project_dir::locate(&path)
+                    .and_then(|l| ProjectFile::read(&l.file()))
+                    .map_err(|e| format!("{e:#}")),
+            );
+            dialog.source = Some(path);
+        }
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        match answer {
+            None => self.copy_settings = Some(dialog),
+            Some(false) => {}
+            Some(true) => {
+                let groups = dialog.chosen(self.mode);
+                if let (Some(Ok(source)), Some(path)) = (&dialog.read, &dialog.source) {
+                    self.copy_settings_from(source, path, &groups);
+                }
+            }
+        }
+    }
+
+    /// Copies `groups` from `source` (read from `path`) into the open project.
+    fn copy_settings_from(
+        &mut self,
+        source: &ProjectFile,
+        path: &Path,
+        groups: &[crate::copy_settings::Group],
+    ) {
+        use crate::copy_settings::Group;
+        let mut file = self.project_snapshot();
+        crate::copy_settings::copy(&mut file, source, groups);
+        self.scene = file.scene.clone();
+        if groups.contains(&Group::Camera) {
+            self.camera_override = CameraOverride::default();
+        }
+        if groups.contains(&Group::Render) {
+            self.apply_render_settings(&file.engine);
+        }
+        if groups.contains(&Group::Output) {
+            self.output = file.output.clone();
+        }
+        // The sky images the copied sky names come along.
+        if groups.contains(&Group::Sky)
+            && let Ok(project_dir::Location::Folder(from)) = project_dir::locate(path)
+        {
+            match self.project_root() {
+                Some(to) => {
+                    if let Err(e) = crate::template::copy_scene_files(&file, &from, &to) {
+                        self.project_notes.push((true, format!("{e:#}")));
+                    }
+                }
+                None if crate::template::names_files(&file) => self
+                    .project_notes
+                    .push((false, tr().save_the_project_to_keep_its.to_owned())),
+                None => {}
+            }
+        }
+        log::info!("copied {groups:?} from {}", path.display());
+        self.session.viewport.invalidate();
+    }
+
+    /// The Save as template dialog: a name (a taken one replaces that template) and World.
+    pub(in crate::app) fn save_template_ui(&mut self, ctx: &egui::Context) {
+        let Some((name, world)) = &mut self.save_template else {
+            return;
+        };
+        let dir = crate::template::dir();
+        let mut answer = None;
+        let modal = theme::modal(ctx, egui::Id::unique("save_template")).show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.heading(tr().save_as_template);
+            let edit = ui.add(egui::TextEdit::singleline(name).desired_width(320.0));
+            edit.request_focus();
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.checkbox(world, tr().world);
+            let taken = dir
+                .as_deref()
+                .is_some_and(|d| crate::template::path(d, name.trim()).is_dir());
+            if taken {
+                theme::warn(ui, tr().replaces_the_template);
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let ok = !name.trim().is_empty() && dir.is_some();
+                if ui.add_enabled(ok, theme::primary(tr().save)).clicked() || (ok && enter) {
+                    answer = Some(true);
+                }
+                if ui.button(tr().cancel).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        let Some(save) = answer else { return };
+        let (name, world) = (name.trim().to_owned(), *world);
+        self.save_template = None;
+        let Some(dir) = dir.filter(|_| save) else {
+            return;
+        };
+        let template = crate::template::of(&self.project_snapshot(), world);
+        let from = self.project_root();
+        match crate::template::save(&dir, &name, &template, from.as_deref()) {
+            Ok(root) => log::info!("saved template {}", root.display()),
+            Err(e) => {
+                log::error!("save template failed: {e:#}");
+                self.project_notes.push((true, format!("{e:#}")));
+            }
+        }
+    }
+
     /// "flyover.aktis.toml • — Aktis" (• = unsaved changes).
     pub(in crate::app) fn update_title(&mut self, ctx: &egui::Context) {
         let name = project_dir::display_name(self.project_path.as_deref());
@@ -477,7 +798,7 @@ impl AktisApp {
         } else {
             ""
         };
-        let title = format!("{name}{dot} — Aktis");
+        let title = fill(tr().window_title, &[("name", &name), ("dot", &dot)]);
         if title != self.title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.title = title;

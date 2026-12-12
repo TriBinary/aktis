@@ -2,6 +2,7 @@
 //! at the panel's pixel size and shows its output texture in egui (registered with
 //! egui-wgpu as a native texture).
 
+use crate::strings::tr;
 use aktis_render::path_overlay::PathOverlay;
 use aktis_render::{
     EngineOutput, FrameClock, FrameInput, GpuContext, Progress, RenderEngine, RenderError,
@@ -20,8 +21,23 @@ pub struct FrameKey {
     pub world_version: u64,
     /// The playhead's frame clock.
     pub clock: FrameClock,
+    /// Motion blur snapshots for the active engine (empty: none).
+    pub shutter: Vec<aktis_scene::Camera>,
     /// The preview's camera-path overlay (already set on the preview renderer).
     pub overlay: Option<PathOverlay>,
+}
+
+impl FrameKey {
+    /// Equal apart from the scene's post settings ([`Scene::eq_except_post`]): a progressive
+    /// engine's samples still fit, only the look changed (M15).
+    pub fn eq_except_post(&self, other: &Self) -> bool {
+        self.size == other.size
+            && self.world_version == other.world_version
+            && self.clock == other.clock
+            && self.shutter == other.shutter
+            && self.overlay == other.overlay
+            && self.scene.eq_except_post(&other.scene)
+    }
 }
 
 /// Which engine's output is on screen.
@@ -114,12 +130,16 @@ impl Scheduler {
         active: Option<Kind>,
         paused: bool,
     ) -> Plan {
-        let changing = interacting || self.last.as_ref() != Some(key);
+        // Post settings (tonemapper) don't count as a change for the selected engine: it
+        // keeps its samples and redraws them (`RenderEngine::apply_post`). The preview
+        // renders them like any change.
+        let changing = interacting || !self.last.as_ref().is_some_and(|k| k.eq_except_post(key));
         self.last = Some(key.clone());
-        let stale = |k: &Option<FrameKey>| k.as_ref() != Some(key);
+        let stale = |k: &Option<FrameKey>| !k.as_ref().is_some_and(|k| k.eq_except_post(key));
+        let preview_stale = self.preview.as_ref() != Some(key);
         let plan = match active {
             None => Plan {
-                render_preview: stale(&self.preview),
+                render_preview: preview_stale,
                 ..Plan::default()
             },
             Some(Kind::OneShot) => Plan {
@@ -137,7 +157,7 @@ impl Scheduler {
                 }
             }
             Some(Kind::Progressive(_)) if changing || (paused && stale(&self.active)) => Plan {
-                render_preview: stale(&self.preview),
+                render_preview: preview_stale,
                 ..Plan::default()
             },
             Some(Kind::Progressive(_)) if paused => Plan {
@@ -239,6 +259,7 @@ impl Viewport {
             scene: &key.scene,
             resolution: key.size,
             clock: key.clock,
+            shutter: &key.shutter,
         };
         let result = (|| {
             if plan.render_preview {
@@ -250,6 +271,8 @@ impl Viewport {
                 }
                 if plan.render_active {
                     engine.render(gpu, &input)?;
+                } else if plan.show_active {
+                    engine.apply_post(gpu, &key.scene);
                 }
             }
             Ok(())
@@ -365,10 +388,10 @@ impl Composition {
     /// Menu label.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Off => "Off",
-            Self::Thirds => "Rule of thirds",
-            Self::Golden => "Golden ratio",
-            Self::Centre => "Centre cross",
+            Self::Off => tr().off,
+            Self::Thirds => tr().rule_of_thirds,
+            Self::Golden => tr().golden_ratio,
+            Self::Centre => tr().centre_cross,
         }
     }
 
@@ -522,6 +545,7 @@ mod tests {
             world_version: 1,
             clock: FrameClock::animation(0, 30),
             overlay: None,
+            shutter: Vec::new(),
         }
     }
 
@@ -567,14 +591,41 @@ mod tests {
         assert!(!s.plan(&k, false, None, false).render_preview);
     }
 
+    #[test]
+    fn a_post_change_keeps_the_accumulation_but_renders_the_preview() {
+        let mut s = Scheduler::default();
+        s.plan(&key(0.0), false, progress(0), false);
+        let p = s.plan(&key(0.0), false, progress(0), false);
+        assert!(p.render_active && p.reset_active);
+        let mut agx = key(0.0);
+        agx.scene.post.tonemapper = aktis_scene::Tonemapper::Agx;
+        // Progressive engine: no reset, no preview stand-in; it keeps adding samples.
+        let p = s.plan(&agx, false, progress(2), false);
+        assert!(p.show_active && p.render_active && !p.reset_active, "{p:?}");
+        let p = s.plan(&agx, false, progress(4), false);
+        assert!(
+            p.show_active && !p.render_active,
+            "done: only shown (apply_post)"
+        );
+        // Preview selected: the new look is rendered.
+        let mut s = Scheduler::default();
+        assert!(s.plan(&key(0.0), false, None, false).render_preview);
+        assert!(s.plan(&agx, false, None, false).render_preview);
+    }
+
     fn progress(samples: u32) -> Option<Kind> {
-        Some(Kind::Progressive(Progress { samples, target: 4 }))
+        Some(Kind::Progressive(Progress {
+            samples,
+            target: 4,
+            converged: None,
+        }))
     }
 
     fn warm(frames: u32) -> Option<Kind> {
         Some(Kind::WarmUp(Progress {
             samples: frames,
             target: 3,
+            converged: None,
         }))
     }
 
@@ -703,7 +754,8 @@ mod tests {
             Kind::of(&pack),
             Kind::WarmUp(Progress {
                 samples: 0,
-                target: aktis_sp::engine::WARM_UP_FRAMES
+                target: aktis_sp::engine::WARM_UP_FRAMES,
+                converged: None,
             })
         );
     }

@@ -10,13 +10,23 @@ pub mod camera;
 pub mod export;
 pub mod fog;
 pub mod lod;
+pub mod map;
 pub mod mesh;
 pub mod path_overlay;
+pub mod pool;
 pub mod preview;
 pub mod readback;
+pub mod sky;
 pub mod textures;
+pub mod tonemap;
+pub mod water;
 
-use aktis_scene::Scene;
+use aktis_scene::{Camera, Scene};
+
+/// Camera snapshots across an open shutter for motion blur (M11 task 8, ADR 0025): the app
+/// evaluates the timeline at this many evenly spaced times and passes the cameras in
+/// [`FrameInput::shutter`].
+pub const SHUTTER_SAMPLES: usize = 8;
 
 /// The wgpu device and queue used by every engine.
 #[derive(Debug, Clone)]
@@ -36,6 +46,13 @@ pub struct FrameInput<'a> {
     pub resolution: (u32, u32),
     /// Time of this frame: [`FrameClock::STILL`] for a still image, or an animation frame.
     pub clock: FrameClock,
+    /// Motion blur (M11): the camera at [`SHUTTER_SAMPLES`] evenly spaced times while the
+    /// shutter is open, first to last; empty for none. The path tracer gives each sample a
+    /// random time and interpolates between neighbours (only the camera's placement moves:
+    /// lens, field of view and the rest come from `scene`); it ignores snapshots that are
+    /// all the same, so a still camera renders exactly as without. The preview and shader
+    /// packs ignore them.
+    pub shutter: &'a [Camera],
 }
 
 impl<'a> FrameInput<'a> {
@@ -45,6 +62,7 @@ impl<'a> FrameInput<'a> {
             scene,
             resolution,
             clock: FrameClock::STILL,
+            shutter: &[],
         }
     }
 }
@@ -158,16 +176,47 @@ pub struct EngineOutput {
 /// How far a progressive engine's accumulation has got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Progress {
-    /// Samples per pixel accumulated so far.
+    /// Samples per pixel accumulated so far (with adaptive sampling: passes traced, the
+    /// most any pixel has).
     pub samples: u32,
-    /// Samples per pixel at which the image counts as finished.
+    /// Samples per pixel at which the image counts as finished (with adaptive sampling: the
+    /// most a pixel gets).
     pub target: u32,
+    /// With adaptive sampling (M15 task 7): the pixels that need no more samples, as last
+    /// counted.
+    pub converged: Option<Converged>,
 }
 
 impl Progress {
-    /// The target has been reached; further passes aren't needed.
+    /// The target has been reached, or every pixel has converged; further passes aren't
+    /// needed.
     pub fn is_done(&self) -> bool {
-        self.samples >= self.target
+        self.samples >= self.target || self.converged.is_some_and(|c| c.all())
+    }
+}
+
+/// How many pixels of an adaptively sampled image are done (M15 task 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Converged {
+    /// Pixels below the noise threshold.
+    pub done: u32,
+    /// Pixels in the image.
+    pub pixels: u32,
+}
+
+impl Converged {
+    /// Every pixel is done.
+    pub fn all(&self) -> bool {
+        self.done >= self.pixels
+    }
+
+    /// The share of pixels done, 0–1.
+    pub fn fraction(&self) -> f32 {
+        if self.pixels == 0 {
+            1.0
+        } else {
+            self.done as f32 / self.pixels as f32
+        }
     }
 }
 
@@ -202,6 +251,11 @@ pub trait RenderEngine {
     /// new image. One-shot engines ignore it (the default).
     fn reset(&mut self) {}
 
+    /// Progressive engines: shows the current image with `scene`'s post settings
+    /// ([`aktis_scene::Scene::post`] and the exposure) without new samples, if they changed
+    /// (M15). Others ignore it (the default): they render the new look on their next frame.
+    fn apply_post(&mut self, _gpu: &GpuContext, _scene: &Scene) {}
+
     /// Progressive engines: samples accumulated and the target. `None` (the default) marks a
     /// one-shot engine.
     fn progress(&self) -> Option<Progress> {
@@ -214,6 +268,12 @@ pub trait RenderEngine {
     fn warm_up(&self) -> Option<Progress> {
         None
     }
+
+    /// Gives the engine what it needs to draw the scene's props (M17 task 4, ADR 0037):
+    /// from then on each `render` meshes `input.scene.props` when they change and draws
+    /// them beside the world. `None` drops the props. Engines without props ignore it (the
+    /// default).
+    fn set_prop_source(&mut self, _source: Option<mesh::PropSource>) {}
 }
 
 #[cfg(test)]

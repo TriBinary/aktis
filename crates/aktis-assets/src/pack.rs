@@ -73,6 +73,18 @@ impl FormatRange {
         Some(Self::majors(major, major))
     }
 
+    /// Reads an overlay entry's range (M18 task 8): the 1.21.9+ `min_format`/`max_format`,
+    /// else `formats` in the `supported_formats` syntax.
+    pub(crate) fn from_overlay(entry: &Value) -> Option<Self> {
+        if let (Some(min), Some(max)) = (
+            format_value(&entry["min_format"], 0),
+            format_value(&entry["max_format"], u32::MAX),
+        ) {
+            return Some(Self { min, max });
+        }
+        supported_formats(&entry["formats"])
+    }
+
     fn majors(min: u32, max: u32) -> Self {
         Self {
             min: PackFormat::new(min, 0),

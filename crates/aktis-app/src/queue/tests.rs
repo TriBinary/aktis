@@ -31,6 +31,7 @@ fn queue_of(n: usize) -> RenderQueue {
                 target: seq("/out"),
                 video: None,
                 replace: false,
+                history: false,
             },
         )
         .unwrap();
@@ -56,6 +57,7 @@ fn a_job_is_a_snapshot() {
                 target: seq("/out"),
                 video: None,
                 replace: false,
+                history: false,
             },
         )
         .unwrap();
@@ -84,6 +86,7 @@ fn stills_render_their_frame_and_replace_turns_skipping_off() {
                 target: JobTarget::File("/out/s.png".into()),
                 video: Some("/out/s.mp4".into()),
                 replace: true,
+                history: false,
             },
         )
         .unwrap();
@@ -114,6 +117,7 @@ fn resume_skips_frames_on_disk() {
                 target,
                 video: None,
                 replace: false,
+                history: false,
             },
         )
         .unwrap();
@@ -150,6 +154,7 @@ fn the_saved_queue_round_trips_and_running_jobs_come_back_interrupted() {
                 target: seq("/o"),
                 video: None,
                 replace: false,
+                history: false,
             },
         )
         .unwrap();
@@ -208,6 +213,7 @@ fn encode_again_is_for_finished_video_jobs() {
                 target: seq("/out/v_frames"),
                 video: Some("/out/v.mp4".into()),
                 replace: false,
+                history: false,
             },
         )
         .unwrap();
@@ -235,6 +241,7 @@ fn a_job_loads_its_world_only_when_it_differs() {
     let request = crate::loader::LoadRequest {
         jar: "/mc/client.jar".into(),
         packs: vec![],
+        mods: Vec::new(),
         max_texture_size: 128,
         world: "/mc/saves/A".into(),
         radius: 8,
@@ -243,6 +250,9 @@ fn a_job_loads_its_world_only_when_it_differs() {
         min_y: -64,
         max_y: 319,
         memory_budget_gb: 0,
+        look: Default::default(),
+        chunks: None,
+        structure: None,
     };
     assert!(needs_load(&request, None));
     assert!(!needs_load(&request, Some(&request.clone())));

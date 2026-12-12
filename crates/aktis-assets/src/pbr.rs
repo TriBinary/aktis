@@ -5,7 +5,8 @@
 //! Reference: the LabPBR Material Standard (shaderlabs.org wiki, v1.3). Values are stored
 //! linearly (not sRGB).
 
-use crate::texture::{Frame, Image, MipFilter, read_frame, read_png};
+use crate::animation::{AnimationMeta, TextureAnimations, TextureMap, Timeline};
+use crate::texture::{Frame, Image, MipFilter, first_frame_of, read_animation, read_png};
 use crate::{AssetStack, ResourceLocation};
 
 /// `_n` texel for textures without a normal map: flat normal, no AO, no depth.
@@ -16,7 +17,7 @@ pub const DEFAULT_SPECULAR: [u8; 4] = [0, 0, 0, 255];
 
 /// Normal and specular arrays, laid out like the albedo array (all layers back to back per
 /// mip level).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PbrMaps {
     pub(crate) normal: Vec<Vec<u8>>,
     pub(crate) specular: Vec<Vec<u8>>,
@@ -24,32 +25,79 @@ pub(crate) struct PbrMaps {
     pub(crate) specular_layers: u32,
 }
 
-/// One albedo layer's source: its texture and the first animation frame it used.
-pub(crate) type LayerSource = Option<(ResourceLocation, Option<Frame>)>;
+/// An animated albedo's frame layout and play order, which maps without their own
+/// `.mcmeta` follow.
+#[derive(Debug, Clone)]
+pub(crate) struct AlbedoAnimation {
+    pub(crate) meta: AnimationMeta,
+    pub(crate) timeline: Timeline,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// One albedo layer's source: its texture, the first animation frame it used and, when it
+/// animates, its animation.
+pub(crate) type LayerSource = Option<(ResourceLocation, Option<Frame>, Option<AlbedoAnimation>)>;
+
+/// A map's animation: its whole image, play order and each frame's rectangle.
+struct MapFrames {
+    image: Image,
+    timeline: Timeline,
+    rects: Vec<(u32, Frame)>,
+}
+
+impl MapFrames {
+    /// Adds the map's animation of `layer` to `anims`.
+    fn push(self, anims: &mut TextureAnimations, layer: u32, map: TextureMap, filter: MipFilter) {
+        let Self {
+            image,
+            timeline,
+            rects,
+        } = self;
+        anims.push(layer, map, timeline, filter, |i| {
+            rects
+                .iter()
+                .find(|r| r.0 == i)
+                .and_then(|r| r.1.cut(&image))
+        });
+    }
+}
 
 impl PbrMaps {
-    /// Loads the maps of every layer in `sources` (layer order) at `size` px. `None` if no
-    /// layer has either map.
-    pub(crate) fn build(stack: &AssetStack, sources: &[LayerSource], size: u32) -> Option<Self> {
+    /// Loads the maps of every layer in `sources` (layer order) at `size` px, adding the
+    /// animated ones to `anims`. `None` if no layer has either map.
+    pub(crate) fn build(
+        stack: &AssetStack,
+        sources: &[LayerSource],
+        size: u32,
+        anims: &mut TextureAnimations,
+    ) -> Option<Self> {
+        let mut animated = Vec::new();
         let mut normal = Vec::with_capacity(sources.len());
         let mut specular = Vec::with_capacity(sources.len());
         let (mut normal_layers, mut specular_layers) = (0, 0);
-        for source in sources {
+        for (layer, source) in sources.iter().enumerate() {
             let load = |suffix| {
-                source
-                    .as_ref()
-                    .and_then(|(loc, frame)| load_map(stack, loc, suffix, *frame))
+                source.as_ref().and_then(|(loc, frame, anim)| {
+                    load_map(stack, loc, suffix, *frame, anim.as_ref())
+                })
             };
             normal.push(match load("_n") {
-                Some(img) => {
+                Some((img, frames)) => {
                     normal_layers += 1;
+                    if let Some(f) = frames {
+                        animated.push((layer as u32, TextureMap::Normal, f));
+                    }
                     img.fit(size, normal_filter)
                 }
                 None => Image::solid(size, DEFAULT_NORMAL),
             });
             specular.push(match load("_s") {
-                Some(img) => {
+                Some((img, frames)) => {
                     specular_layers += 1;
+                    if let Some(f) = frames {
+                        animated.push((layer as u32, TextureMap::Specular, f));
+                    }
                     img.fit(size, specular_filter)
                 }
                 None => Image::solid(size, DEFAULT_SPECULAR),
@@ -57,6 +105,13 @@ impl PbrMaps {
         }
         if normal_layers == 0 && specular_layers == 0 {
             return None;
+        }
+        for (layer, map, frames) in animated {
+            let filter = match map {
+                TextureMap::Normal => normal_filter,
+                _ => specular_filter,
+            };
+            frames.push(anims, layer, map, filter);
         }
         log::info!(
             "LabPBR maps: {normal_layers} normal and {specular_layers} specular of {} layers",
@@ -84,15 +139,17 @@ fn mips(base: Vec<Image>, filter: MipFilter) -> Vec<Vec<u8>> {
     }
 }
 
-/// Loads `<albedo>_n` or `<albedo>_s`. The map's own `.png.mcmeta` picks its frame; without
-/// one, an animated albedo's frame is cut at the same relative position. Missing maps give
-/// `None`; broken ones are logged and give `None`.
+/// Loads `<albedo>_n` or `<albedo>_s`. The map's own `.png.mcmeta` picks its frame and
+/// play order; without one, an animated albedo's frames are cut at the same relative
+/// positions and play in the albedo's order. Missing maps give `None`; broken ones are
+/// logged and give `None`. Also returns the map's animation when it has one.
 fn load_map(
     stack: &AssetStack,
     albedo: &ResourceLocation,
     suffix: &str,
     albedo_frame: Option<Frame>,
-) -> Option<Image> {
+    albedo_anim: Option<&AlbedoAnimation>,
+) -> Option<(Image, Option<MapFrames>)> {
     let loc = ResourceLocation::parse(&format!("{}:{}{suffix}", albedo.namespace(), albedo.path()))
         .ok()?;
     if !stack.contains(&loc.asset_path("textures", "png")) {
@@ -105,24 +162,58 @@ fn load_map(
             return None;
         }
     };
-    let frame = match read_frame(stack, &loc, img.width, img.height) {
-        Ok(Some(frame)) => Some(frame),
-        Ok(None) => albedo_frame.map(|f| f.scaled_to(img.width)),
+    let (w, h) = (img.width, img.height);
+    let (frame, frames) = match read_animation(stack, &loc) {
+        Ok(Some(meta)) => match first_frame_of(&loc, &meta, w, h) {
+            Ok(frame) => {
+                let frames = Timeline::new(&meta, w, h, &loc.to_string()).map(|timeline| {
+                    let rects = timeline
+                        .indices()
+                        .into_iter()
+                        .filter_map(|i| Some((i, meta.rect(w, h, i)?)))
+                        .collect();
+                    (timeline, rects)
+                });
+                (Some(frame), frames)
+            }
+            Err(e) => {
+                log::warn!("PBR map {loc}: {e}; ignored");
+                return None;
+            }
+        },
+        Ok(None) => {
+            let frames = albedo_anim.map(|a| {
+                let rects = a
+                    .timeline
+                    .indices()
+                    .into_iter()
+                    .filter_map(|i| Some((i, a.meta.rect(a.width, a.height, i)?.scaled_to(w))))
+                    .collect();
+                (a.timeline.clone(), rects)
+            });
+            (albedo_frame.map(|f| f.scaled_to(w)), frames)
+        }
         Err(e) => {
             log::warn!("PBR map {loc}: {e}; ignored");
             return None;
         }
     };
-    match frame {
-        None => Some(img),
-        Some(f) => {
-            let cut = f.cut(img);
-            if cut.is_none() {
+    let first = match frame {
+        None => img.clone(),
+        Some(f) => match f.cut(&img) {
+            Some(cut) => cut,
+            None => {
                 log::warn!("PBR map {loc}: the albedo's animation frame lies outside it; ignored");
+                return None;
             }
-            cut
-        }
-    }
+        },
+    };
+    let frames = frames.map(|(timeline, rects)| MapFrames {
+        image: img,
+        timeline,
+        rects,
+    });
+    Some((first, frames))
 }
 
 /// `_n` mip filter: averages the decoded normals and renormalizes them (so mips stay unit

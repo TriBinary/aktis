@@ -2,16 +2,36 @@
 //! format, quality, destination; M7), plus the viewport's Preview scale. See
 //! `docs/subsystems/app.md` → "Canvas" and `docs/subsystems/animation.md` → "Output".
 
+use crate::strings::tr;
 use std::path::{Path, PathBuf};
 
+use aktis_render::export::ImageFormat;
 use serde::{Deserialize, Serialize};
 
 use crate::project_file::ProjectMode;
 
 /// Smallest canvas side in pixels.
 pub const MIN_SIDE: u32 = 16;
-/// Largest canvas side accepted (the GPU may allow less; see [`Canvas::fitted`]).
+/// Largest Video canvas side (the GPU may allow less; see [`Canvas::fitted`]).
 pub const MAX_SIDE: u32 = 16384;
+/// Largest Image canvas side (M22 task 7): the path tracer renders it in tiles and streams
+/// PNG and EXR files; other engines render it fitted to the GPU.
+pub const MAX_IMAGE_SIDE: u32 = 65536;
+/// Largest side a JPEG is written at; larger frames are PNG (M22 task 7).
+pub const MAX_JPEG_SIDE: u32 = 16384;
+
+/// Largest canvas side for `mode`.
+pub fn max_side(mode: ProjectMode) -> u32 {
+    match mode {
+        ProjectMode::Image => MAX_IMAGE_SIDE,
+        ProjectMode::Video => MAX_SIDE,
+    }
+}
+
+/// Whether a frame of `size` can be a JPEG ([`MAX_JPEG_SIDE`]).
+pub fn jpeg_fits(size: (u32, u32)) -> bool {
+    size.0 <= MAX_JPEG_SIDE && size.1 <= MAX_JPEG_SIDE
+}
 
 /// `side` clamped to [`MIN_SIDE`]–[`MAX_SIDE`] and rounded up to even (H.264 and H.265
 /// need even sides).
@@ -19,9 +39,9 @@ pub fn even_side(side: u32) -> u32 {
     (side.clamp(MIN_SIDE, MAX_SIDE).saturating_add(1) & !1).min(MAX_SIDE)
 }
 
-/// `side` clamped to [`MIN_SIDE`]–[`MAX_SIDE`]; any parity (Image canvases).
+/// `side` clamped to [`MIN_SIDE`]–[`MAX_IMAGE_SIDE`]; any parity (Image canvases).
 pub fn image_side(side: u32) -> u32 {
-    side.clamp(MIN_SIDE, MAX_SIDE)
+    side.clamp(MIN_SIDE, MAX_IMAGE_SIDE)
 }
 
 /// A canvas side clamped for `mode`: [`image_side`] or [`even_side`] (Video).
@@ -98,8 +118,8 @@ impl Canvas {
         Self { width, height }
     }
 
-    /// The sides clamped for `mode`: 16–16 384, and for Video rounded up to even (H.264 and
-    /// H.265 need even sides); an Image canvas keeps odd sides.
+    /// The sides clamped for `mode`: 16–65 536 for Image (odd sides kept), 16–16 384 for
+    /// Video, rounded up to even (H.264 and H.265 need even sides).
     pub fn clamped_for(self, mode: ProjectMode) -> Self {
         Self::new(mode_side(mode, self.width), mode_side(mode, self.height))
     }
@@ -136,6 +156,28 @@ impl Canvas {
     /// Landscape ↔ portrait.
     pub fn swapped(self) -> Self {
         Self::new(self.height, self.width)
+    }
+
+    /// The `ratio`:1 canvas a 360° projection needs (M11; 2 for a panorama or one VR eye, 1
+    /// for both eyes stacked; see `Projection::canvas_ratio`): the width kept (for Video a
+    /// multiple of `2 × ratio`, so both sides stay even), at least `ratio × 16` so the
+    /// height is in range, the height `width / ratio`.
+    pub fn with_ratio(self, ratio: u32, mode: ProjectMode) -> Self {
+        let ratio = ratio.max(1);
+        let mut width = mode_side(mode, self.width).max(ratio * MIN_SIDE);
+        if mode == ProjectMode::Video {
+            let step = 2 * ratio;
+            width = width.div_ceil(step) * step;
+            if width > MAX_SIDE {
+                width -= step;
+            }
+        }
+        Self::new(width, width / ratio)
+    }
+
+    /// Whether the canvas is exactly `ratio`:1.
+    pub fn has_ratio(&self, ratio: u32) -> bool {
+        self.width == ratio * self.height
     }
 
     /// "16:9", "4:5", or a decimal ("2.39:1") when the reduced ratio has a term over 32.
@@ -191,25 +233,58 @@ pub enum OutputFormat {
     Mp4H265,
     /// MOV with ProRes 422 HQ through the user's ffmpeg.
     MovProres,
+    /// A numbered 16-bit PNG sequence (M15).
+    Png16,
+    /// A numbered JPEG sequence (M15).
+    Jpeg,
+    /// A numbered OpenEXR sequence: linear, before tonemapping (M15).
+    Exr,
 }
 
 impl OutputFormat {
     /// Every format, in menu order.
-    pub const ALL: [Self; 4] = [Self::Png, Self::Mp4H264, Self::Mp4H265, Self::MovProres];
+    pub const ALL: [Self; 7] = [
+        Self::Png,
+        Self::Png16,
+        Self::Jpeg,
+        Self::Exr,
+        Self::Mp4H264,
+        Self::Mp4H265,
+        Self::MovProres,
+    ];
 
     /// Menu label.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Png => "PNG sequence",
-            Self::Mp4H264 => "MP4 H.264",
-            Self::Mp4H265 => "MP4 H.265",
-            Self::MovProres => "MOV ProRes 422 HQ",
+            Self::Png => tr().png_sequence,
+            Self::Png16 => tr().png_16_bit_sequence,
+            Self::Jpeg => tr().jpeg_sequence,
+            Self::Exr => tr().exr_sequence,
+            Self::Mp4H264 => tr().mp4_h_264,
+            Self::Mp4H265 => tr().mp4_h_265,
+            Self::MovProres => tr().mov_prores_422_hq,
         }
     }
 
-    /// Whether ffmpeg encodes it (everything but the PNG sequence).
+    /// Whether ffmpeg encodes it (everything but the image sequences).
     pub fn is_video(self) -> bool {
-        self != Self::Png
+        !matches!(self, Self::Png | Self::Png16 | Self::Jpeg | Self::Exr)
+    }
+
+    /// The format of each frame file: the sequence's, or PNG for the frames ffmpeg encodes.
+    pub fn frames(self) -> ImageFormat {
+        match self {
+            Self::Png16 => ImageFormat::Png16,
+            Self::Jpeg => ImageFormat::Jpeg,
+            Self::Exr => ImageFormat::Exr,
+            Self::Png | Self::Mp4H264 | Self::Mp4H265 | Self::MovProres => ImageFormat::Png,
+        }
+    }
+
+    /// Whether it keeps a transparent background's alpha (M12): PNG, EXR and ProRes (as
+    /// 4444).
+    pub fn keeps_alpha(self) -> bool {
+        matches!(self, Self::Png | Self::Png16 | Self::Exr | Self::MovProres)
     }
 
     /// Whether it has a quality (CRF) setting.
@@ -217,12 +292,12 @@ impl OutputFormat {
         matches!(self, Self::Mp4H264 | Self::Mp4H265)
     }
 
-    /// The video file's extension.
+    /// The video file's extension (a sequence: its frames').
     pub fn extension(self) -> &'static str {
         match self {
             Self::MovProres => "mov",
-            Self::Png => "png",
-            _ => "mp4",
+            Self::Mp4H264 | Self::Mp4H265 => "mp4",
+            _ => self.frames().extension(),
         }
     }
 
@@ -248,7 +323,16 @@ pub struct OutputSettings {
     pub path: Option<PathBuf>,
     /// Video only: keep the PNG frames after encoding.
     pub keep_frames: bool,
+    /// Motion blur (M11, Video projects, path tracer): how long the shutter stays open per
+    /// frame, in degrees of a frame (360 = the whole frame); 0 = off. Not animatable.
+    pub shutter_angle: u32,
+    /// Render jobs centre each frame's detail area on that frame's camera chunk (M22 task
+    /// 2), so a long camera path stays inside loaded terrain.
+    pub follow_camera: bool,
 }
+
+/// Shutter angle of a new project: half a frame, as film cameras.
+pub const DEFAULT_SHUTTER_ANGLE: u32 = 180;
 
 impl Default for OutputSettings {
     fn default() -> Self {
@@ -257,6 +341,8 @@ impl Default for OutputSettings {
             quality: OutputFormat::default().default_quality(),
             path: None,
             keep_frames: false,
+            shutter_angle: DEFAULT_SHUTTER_ANGLE,
+            follow_camera: false,
         }
     }
 }
@@ -275,38 +361,46 @@ pub struct OutputPreset {
 }
 
 /// The Deliver page's presets (anything else is Custom).
-pub const OUTPUT_PRESETS: [OutputPreset; 5] = [
-    OutputPreset {
-        label: "Web",
-        format: OutputFormat::Mp4H264,
-        quality: 18,
-        hint: "H.264, CRF 18: looks lossless, plays everywhere",
-    },
-    OutputPreset {
-        label: "Small",
-        format: OutputFormat::Mp4H264,
-        quality: 28,
-        hint: "H.264, CRF 28: small files for sharing",
-    },
-    OutputPreset {
-        label: "Archive",
-        format: OutputFormat::Mp4H265,
-        quality: 22,
-        hint: "H.265, CRF 22: high quality at about half the size of H.264",
-    },
-    OutputPreset {
-        label: "Edit",
-        format: OutputFormat::MovProres,
-        quality: 18,
-        hint: "ProRes 422 HQ: for editing software",
-    },
-    OutputPreset {
-        label: "Frames",
-        format: OutputFormat::Png,
-        quality: 18,
-        hint: "A numbered PNG sequence",
-    },
-];
+pub fn output_presets() -> [OutputPreset; 6] {
+    [
+        OutputPreset {
+            label: tr().web,
+            format: OutputFormat::Mp4H264,
+            quality: 18,
+            hint: tr().h_264_crf_18,
+        },
+        OutputPreset {
+            label: tr().small,
+            format: OutputFormat::Mp4H264,
+            quality: 28,
+            hint: tr().h_264_crf_28,
+        },
+        OutputPreset {
+            label: tr().archive,
+            format: OutputFormat::Mp4H265,
+            quality: 22,
+            hint: tr().h_265_crf_22,
+        },
+        OutputPreset {
+            label: tr().edit,
+            format: OutputFormat::MovProres,
+            quality: 18,
+            hint: tr().prores_422_hq,
+        },
+        OutputPreset {
+            label: tr().frames,
+            format: OutputFormat::Png,
+            quality: 18,
+            hint: tr().numbered_png_files,
+        },
+        OutputPreset {
+            label: tr().exr,
+            format: OutputFormat::Exr,
+            quality: 18,
+            hint: tr().linear_float_files,
+        },
+    ]
+}
 
 impl OutputPreset {
     /// Whether `output` uses this preset's format and (where it has one) quality.
@@ -316,8 +410,8 @@ impl OutputPreset {
     }
 }
 
-/// Where an animation job writes: the chosen path adapted to `format` (a video file, or for a
-/// PNG sequence a folder), else `<root>/exports/<name>.<ext>` (or `<root>/exports/<name>/`)
+/// Where an animation job writes: the chosen path adapted to `format` (a video file, or for an
+/// image sequence a folder), else `<root>/exports/<name>.<ext>` (or `<root>/exports/<name>/`)
 /// in the project folder `root`; `None` for an untitled project without a chosen path.
 pub fn destination(
     chosen: Option<&Path>,
@@ -350,6 +444,7 @@ impl OutputSettings {
     /// Values clamped into range (hand-edited files): CRF 0–51, an empty path read as none.
     pub fn clamped(mut self) -> Self {
         self.quality = self.quality.min(51);
+        self.shutter_angle = self.shutter_angle.min(360);
         self.path = self.path.filter(|p| !p.as_os_str().is_empty());
         self
     }
@@ -360,11 +455,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn panoramas_are_2_to_1_and_stacked_stereo_1_to_1() {
+        let c = Canvas::new(1920, 1080).with_ratio(2, ProjectMode::Image);
+        assert_eq!(c.size(), (1920, 960));
+        assert!(c.has_ratio(2) && !Canvas::new(1920, 1080).has_ratio(2));
+        let square = Canvas::new(1001, 9).with_ratio(1, ProjectMode::Video);
+        assert_eq!(square.size(), (1002, 1002));
+        assert!(square.has_ratio(1));
+        assert_eq!(
+            Canvas::new(1001, 9)
+                .with_ratio(2, ProjectMode::Image)
+                .size(),
+            (1001, 500)
+        );
+        // Video: both sides even.
+        assert_eq!(
+            Canvas::new(1001, 9)
+                .with_ratio(2, ProjectMode::Video)
+                .size(),
+            (1004, 502)
+        );
+        assert_eq!(
+            Canvas::new(16, 16).with_ratio(2, ProjectMode::Video).size(),
+            (32, 16)
+        );
+        assert_eq!(
+            Canvas::new(MAX_SIDE, 9)
+                .with_ratio(2, ProjectMode::Video)
+                .size(),
+            (16384, 8192)
+        );
+    }
+
+    #[test]
     fn sides_are_even_and_in_range() {
         assert_eq!(even_side(1919), 1920);
         assert_eq!(even_side(1920), 1920);
         assert_eq!(even_side(3), MIN_SIDE);
         assert_eq!(even_side(99_999), MAX_SIDE);
+        assert_eq!(image_side(99_999), MAX_IMAGE_SIDE);
+        assert_eq!(
+            Canvas::new(40_001, 99_999)
+                .clamped_for(ProjectMode::Image)
+                .size(),
+            (40_001, 65536)
+        );
+        assert_eq!(
+            Canvas::new(40_000, 30)
+                .clamped_for(ProjectMode::Video)
+                .size(),
+            (16384, 30)
+        );
+        assert!(jpeg_fits((16384, 9216)) && !jpeg_fits((16385, 100)));
         let c = Canvas::new(1001, 17).clamped_for(ProjectMode::Video);
         assert_eq!(c.size(), (1002, 18));
         let s = OutputSettings {
@@ -379,18 +521,21 @@ mod tests {
     #[test]
     fn presets_and_destinations() {
         let web = OutputSettings::default();
-        assert!(OUTPUT_PRESETS[0].matches(&web), "the default is Web");
+        assert!(output_presets()[0].matches(&web), "the default is Web");
         let prores = OutputSettings {
             format: OutputFormat::MovProres,
             quality: 3,
             ..OutputSettings::default()
         };
-        assert!(OUTPUT_PRESETS[3].matches(&prores), "ProRes ignores quality");
+        assert!(
+            output_presets()[3].matches(&prores),
+            "ProRes ignores quality"
+        );
         let custom = OutputSettings {
             quality: 20,
             ..OutputSettings::default()
         };
-        assert!(OUTPUT_PRESETS.iter().all(|p| !p.matches(&custom)));
+        assert!(output_presets().iter().all(|p| !p.matches(&custom)));
 
         let root = Path::new("/p/Castle.aktis");
         let d = |chosen: Option<&str>, root: Option<&Path>, f| {

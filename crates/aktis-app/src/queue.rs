@@ -2,9 +2,10 @@
 //! as `queue.toml` in the project folder (M9 task 7; an untitled project's with the app). Running them is the app's job ([`crate::job_runner`] per job, world and
 //! shader-pack switching in `app.rs`). Behaviour: `docs/subsystems/app.md` → "Render queue".
 
+use crate::strings::tr;
 use serde::{Deserialize, Serialize};
 
-use crate::job::{JobKind, JobSpec, JobTarget, PtJobSettings};
+use crate::job::{FrameOutput, JobKind, JobSpec, JobTarget, PtJobSettings};
 use crate::loader::LoadRequest;
 use crate::project_file::{EngineChoice, ProjectFile};
 
@@ -53,15 +54,15 @@ impl QueueStatus {
     /// Label for the job row.
     pub fn label(&self) -> &str {
         match self {
-            Self::Queued => "Queued",
-            Self::Preparing => "Loading",
-            Self::Rendering => "Rendering",
-            Self::Paused => "Paused",
-            Self::Encoding => "Encoding",
-            Self::Done => "Done",
-            Self::Failed(_) => "Failed",
-            Self::Cancelled => "Cancelled",
-            Self::Interrupted => "Interrupted",
+            Self::Queued => tr().queued,
+            Self::Preparing => tr().loading,
+            Self::Rendering => tr().rendering,
+            Self::Paused => tr().paused,
+            Self::Encoding => tr().encoding,
+            Self::Done => tr().done,
+            Self::Failed(_) => tr().failed,
+            Self::Cancelled => tr().cancelled,
+            Self::Interrupted => tr().interrupted,
         }
     }
 }
@@ -94,6 +95,10 @@ pub struct QueuedJob {
     /// The next run only encodes (Encode again: the frames are on disk).
     #[serde(default)]
     pub encode_only: bool,
+    /// An Image project's render into `renders/` (M15): path-traced frames also write an
+    /// EXR copy, and progress snapshots follow `[engine] snapshot_every`.
+    #[serde(default)]
+    pub history: bool,
     /// The next run renders every frame, replacing files (cleared once it starts, so a
     /// resume keeps what that run wrote).
     pub replace: bool,
@@ -112,14 +117,19 @@ impl QueuedJob {
     /// What the next run renders, at most `max_dimension` pixels per side.
     pub fn spec(&self, max_dimension: u32) -> Result<JobSpec, String> {
         let p = self.project()?;
-        Ok(spec_from(
+        let mut spec = spec_from(
             &p,
             self.kind,
             self.still_frame,
             self.target.clone(),
             !self.replace,
             max_dimension,
-        ))
+        );
+        if self.history {
+            spec.output.exr_copy = true;
+            spec.output.snapshot_every = p.engine.snapshot_every;
+        }
+        Ok(spec)
     }
 }
 
@@ -140,6 +150,8 @@ pub fn spec_from(
             bounces: p.engine.bounces,
             pbr: p.engine.pbr,
             denoise: p.engine.denoise,
+            temporal_denoise: p.engine.temporal_denoise,
+            lighting: p.engine.lighting,
         },
         scene: p.scene.clone(),
         timeline: p.timeline.clone(),
@@ -147,9 +159,29 @@ pub fn spec_from(
             JobKind::Animation => p.timeline.frame_range(),
             JobKind::Still => still_frame..still_frame + 1,
         },
-        size: p.canvas.fitted(max_dimension),
+        // The path tracer renders images past the GPU's limits in tiles (M15 task 9); the
+        // other engines render them smaller.
+        size: if p.engine.kind == EngineChoice::PathTracer {
+            p.canvas.size()
+        } else {
+            p.canvas.fitted(max_dimension)
+        },
         target,
         skip_existing,
+        // Motion blur is for Video projects only (answer 4).
+        shutter_angle: match p.mode {
+            crate::project_file::ProjectMode::Video => p.output.shutter_angle,
+            crate::project_file::ProjectMode::Image => 0,
+        },
+        // The format of the frames: the image sequence's, else PNG (for ffmpeg).
+        output: FrameOutput {
+            format: p.output.format.frames(),
+            pass_pngs: p.engine.pass_pngs,
+            ..FrameOutput::default()
+        },
+        dumps: None,
+        seed_offset: 0,
+        follow_camera: p.output.follow_camera,
     }
 }
 
@@ -168,6 +200,8 @@ pub struct NewJob {
     pub video: Option<std::path::PathBuf>,
     /// The first run replaces frames already there.
     pub replace: bool,
+    /// An Image project's render into `renders/` ([`QueuedJob::history`]).
+    pub history: bool,
 }
 
 /// The ordered jobs.
@@ -237,6 +271,7 @@ impl RenderQueue {
             target,
             video,
             replace,
+            history,
         } = job;
         let text = project
             .to_toml()
@@ -256,6 +291,7 @@ impl RenderQueue {
             target,
             video: video.filter(|_| kind == JobKind::Animation),
             encode_only: false,
+            history,
             replace,
             status: QueueStatus::Queued,
             frames_done: 0,
@@ -356,9 +392,9 @@ pub fn needs_load(wanted: &LoadRequest, shown: Option<&LoadRequest>) -> bool {
 /// Engine label for the list.
 pub fn engine_label(engine: EngineChoice) -> &'static str {
     match engine {
-        EngineChoice::Preview => "Preview",
-        EngineChoice::PathTracer => "Path tracer",
-        EngineChoice::ShaderPack => "Shader pack",
+        EngineChoice::Preview => tr().preview,
+        EngineChoice::PathTracer => tr().path_tracer,
+        EngineChoice::ShaderPack => tr().shader_pack,
     }
 }
 

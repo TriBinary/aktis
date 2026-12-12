@@ -2,6 +2,7 @@
 //! `tests/compile_rules.rs`.
 
 use super::*;
+use std::collections::BTreeMap;
 
 fn prep(src: &str, stage: Stage) -> (String, StageInfo) {
     prepare(src, stage).expect("prepare")
@@ -156,10 +157,46 @@ fn varying_slots() {
         array,
         location: None,
     };
-    assert_eq!(slots(&var("vec4", None)), 1);
-    assert_eq!(slots(&var("mat3", None)), 3);
-    assert_eq!(slots(&var("mat4", Some(2))), 8);
-    assert_eq!(slots(&var("float", Some(3))), 3);
+    let mut structs = BTreeMap::new();
+    structs.insert(
+        "Fog".to_string(),
+        vec![
+            ("vec3".to_string(), "a".to_string(), None),
+            ("mat2x4".to_string(), "m".to_string(), None),
+        ],
+    );
+    assert_eq!(slots(&var("vec4", None), &structs), 1);
+    assert_eq!(slots(&var("mat3", None), &structs), 3);
+    assert_eq!(slots(&var("mat4", Some(2)), &structs), 8);
+    assert_eq!(slots(&var("float", Some(3)), &structs), 3);
+    assert_eq!(slots(&var("Fog", None), &structs), 3);
+}
+
+#[test]
+fn matrix_and_struct_varyings_split_into_leaves() {
+    let toks = tokenize("struct Fog { vec3 a; float b, c; mat2 m; }");
+    let (name, members) = parse_struct(&toks).unwrap();
+    assert_eq!(name, "Fog");
+    assert_eq!(members.len(), 4);
+    let structs = BTreeMap::from([(name, members)]);
+    let leaves = varying_leaves("Fog", &structs).unwrap().unwrap();
+    let paths: Vec<_> = leaves.iter().map(|(t, p)| format!("{t} {p}")).collect();
+    assert_eq!(
+        paths,
+        [
+            "vec3 .a",
+            "float .b",
+            "float .c",
+            "vec2 .m[0]",
+            "vec2 .m[1]"
+        ]
+    );
+    assert_eq!(
+        varying_leaves("mat3x4", &structs).unwrap().unwrap().len(),
+        3
+    );
+    assert!(varying_leaves("vec4", &structs).unwrap().is_none());
+    assert_eq!(leaf_name("fog", ".m[1]"), "aktis_v_fog_m_1_");
 }
 
 #[test]

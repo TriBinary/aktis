@@ -11,7 +11,7 @@ use aktis_sp::sky::CelestialTextures;
 use aktis_sp::uniforms::{FrameInputs, Value, frame};
 use aktis_sp::{Environment, ShaderPack};
 use aktis_world::Light;
-use glam::{Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat4, Vec3, Vec4};
 
 const W: u32 = 96;
 const H: u32 = 64;
@@ -110,6 +110,7 @@ fn render(renderer: &mut ShaderPackRenderer, gpu: &GpuContext, scene: &Scene) ->
         shadow_interval: renderer.shadow_interval(),
         far_distance: 0.0,
         far_uniform: None,
+        biome: None,
     };
     renderer.render(gpu, &inputs).unwrap();
     let pixels = aktis_render::readback::read_rgba8(gpu, renderer.output().unwrap()).unwrap();
@@ -167,15 +168,18 @@ fn sky_disc_sun_and_moon() {
             "final"
         ]
     );
-    // Sun: orange; moon: a 4 × 2 grid of phases, the full moon (top-left) blue.
+    // Sun: orange; moon: a 4 × 2 grid of phases, white but for the full moon (phase 0, top
+    // left) blue, the third quarter (phase 2) green on its left half only and the new moon
+    // (phase 4, bottom left) black.
     let sun = ([200u8, 100, 0, 255].repeat(16 * 16), 16, 16);
     let mut moon = vec![0u8; 64 * 32 * 4];
     for y in 0..32 {
         for x in 0..64 {
-            let c: [u8; 4] = if x < 16 && y < 16 {
-                [0, 100, 220, 255]
-            } else {
-                [255, 255, 255, 255]
+            let c: [u8; 4] = match (x / 16, y / 16) {
+                (0, 0) => [0, 100, 220, 255],
+                (2, 0) if x % 16 < 8 => [0, 200, 0, 255],
+                (2, 0) | (0, 1) => [0, 0, 0, 255],
+                _ => [255, 255, 255, 255],
             };
             moon[(y * 64 + x) * 4..(y * 64 + x) * 4 + 4].copy_from_slice(&c);
         }
@@ -183,9 +187,9 @@ fn sky_disc_sun_and_moon() {
     renderer.set_celestial(
         &gpu,
         &CelestialTextures {
-            sun: Some(sun),
+            sun: Some(sun.clone()),
             moon: Some((moon, 64, 32)),
-            moon_uv: [Vec2::ZERO, Vec2::new(0.25, 0.5)],
+            ..CelestialTextures::default()
         },
     );
     let near = |a: u8, b: f32| (f32::from(a) - b).abs() <= 3.0;
@@ -250,4 +254,37 @@ fn sky_disc_sun_and_moon() {
         "full moon {m:?} vs {expect:?}"
     );
     assert!(night.pixels.chunks(4).all(|p| p[..3] != [255, 0, 255]));
+
+    // The scene's phase picks the grid cell (M19 task 6). Pixels lit by a colour: those
+    // brighter than the disc by most of it in one channel.
+    let lit = |shot: &Shot, channel: usize, by: f32| {
+        let base = [half.x, half.y, half.z][channel];
+        shot.pixels
+            .chunks(4)
+            .filter(|p| f32::from(p[channel]) > q(base + by * 0.8))
+            .count()
+    };
+    let full = lit(&night, 2, 220.0 / 255.0);
+    assert!(full > 50, "full moon pixels {full}");
+    scene.night.phase = 2;
+    let quarter = render(&mut renderer, &gpu, &scene);
+    let green = lit(&quarter, 1, 200.0 / 255.0);
+    assert_eq!(lit(&quarter, 2, 220.0 / 255.0), 0, "not the full moon");
+    let ratio = green as f32 / full as f32;
+    assert!(
+        (0.35..0.65).contains(&ratio),
+        "a quarter moon lights half: {green} / {full}"
+    );
+    // A new moon adds nothing: the same picture as no moon at all.
+    scene.night.phase = 4;
+    let new = render(&mut renderer, &gpu, &scene);
+    renderer.set_celestial(
+        &gpu,
+        &CelestialTextures {
+            sun: Some(sun),
+            ..CelestialTextures::default()
+        },
+    );
+    let none = render(&mut renderer, &gpu, &scene);
+    assert!(new.pixels == none.pixels, "the new moon drew something");
 }

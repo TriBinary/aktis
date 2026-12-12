@@ -5,6 +5,8 @@
 //! `Normal`, `mc_Entity`, `mc_midTexCoord`, `at_tangent`, `at_midBlock`) at the locations
 //! the patcher assigns ([`crate::compile::VertexInput`], ADR 0014). [`build`] turns a
 //! [`WorldMesh`] into it, using the quad origins, the saved light and the pack's block ids.
+//! Entity and block-entity quads go into [`PackSection::groups`] by [`DrawGroup`] and id
+//! (M19 task 5), each group drawn with its own program and `entityId` / `blockEntityId`.
 
 use aktis_assets::Direction;
 use aktis_render::mesh::{MeshData, QuadKind, QuadOrigin, SectionMesh, Vertex, WorldMesh};
@@ -13,7 +15,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{IVec3, Vec2, Vec3};
 
 use crate::atlas::Atlas;
-use crate::block_ids::BlockIdMap;
+use crate::block_ids::{BlockIdMap, EntityIdMap};
 
 /// One vertex for a pack's gbuffers programs (44 bytes).
 ///
@@ -27,7 +29,7 @@ use crate::block_ids::BlockIdMap;
 /// | `entity` | `Unorm16x2` | 6 | `mc_Entity`: block id (−1 if unlisted), render type (−1 block, 1 fluid); stored + 1 |
 /// | `mid_uv` | `Unorm16x2` | 7 | `mc_midTexCoord`: centre of the quad's texture in the atlas |
 /// | `tangent` | `Snorm8x4` | 8 | `at_tangent`: xyz along +u, w handedness |
-/// | `mid_block` | `Snorm8x4` | 9 | `at_midBlock`: (block centre − vertex) × 64, w = −1 |
+/// | `mid_block` | `Snorm8x4` | 9 | `at_midBlock`: (block centre − vertex) × 64, w = the quad's light emission 0–15 (Iris's `BLOCK_EMISSION_ATTRIBUTE`, M24 task 2) |
 ///
 /// `mc_Entity` and `at_midBlock` are whole numbers stored as normalised integers; the
 /// patcher decodes them back to the exact values ([`crate::compile::packed_input`]), so
@@ -125,6 +127,37 @@ impl PackVertex {
     }
 }
 
+/// Which program draws a group of entity or block-entity quads (M19 task 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DrawGroup {
+    /// Opaque and cutout entity quads (`gbuffers_entities`, `entityId`).
+    Entities,
+    /// Blended entity quads (`gbuffers_entities_translucent`).
+    EntitiesTranslucent,
+    /// Opaque and cutout block-entity quads (`gbuffers_block`, `blockEntityId`).
+    BlockEntities,
+    /// Blended block-entity quads (`gbuffers_block_translucent`).
+    BlockEntitiesTranslucent,
+    /// Beacon beams (`gbuffers_beaconbeam`, the beacon's `blockEntityId`).
+    Beams,
+}
+
+impl DrawGroup {
+    /// Every group, in draw order.
+    pub const ALL: [DrawGroup; 5] = [
+        Self::Entities,
+        Self::EntitiesTranslucent,
+        Self::BlockEntities,
+        Self::BlockEntitiesTranslucent,
+        Self::Beams,
+    ];
+
+    /// Whether the id is an `entityId` (else a `blockEntityId`).
+    pub fn is_entity(self) -> bool {
+        matches!(self, Self::Entities | Self::EntitiesTranslucent)
+    }
+}
+
 /// The vertices of one section, per pass.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PackSection {
@@ -136,6 +169,16 @@ pub struct PackSection {
     pub cutout: Vec<PackVertex>,
     /// Blended quads, water among them (`gbuffers_water`).
     pub translucent: Vec<PackVertex>,
+    /// Entity and block-entity quads by (group, id), four vertices per quad (M19 task 5).
+    pub groups: std::collections::BTreeMap<(DrawGroup, i32), Vec<PackVertex>>,
+}
+
+impl PackSection {
+    fn vertex_lists(&self) -> impl Iterator<Item = &Vec<PackVertex>> {
+        [&self.solid, &self.cutout, &self.translucent]
+            .into_iter()
+            .chain(self.groups.values())
+    }
 }
 
 /// The meshed world for a shader pack.
@@ -153,7 +196,7 @@ impl PackMesh {
         let v = std::mem::size_of::<PackVertex>();
         self.sections
             .iter()
-            .map(|s| (s.solid.capacity() + s.cutout.capacity() + s.translucent.capacity()) * v)
+            .map(|s| s.vertex_lists().map(Vec::capacity).sum::<usize>() * v)
             .sum::<usize>() as u64
             + (self.sections.capacity() * std::mem::size_of::<PackSection>()) as u64
     }
@@ -162,7 +205,7 @@ impl PackMesh {
     pub fn vertex_count(&self) -> usize {
         self.sections
             .iter()
-            .map(|s| s.solid.len() + s.cutout.len() + s.translucent.len())
+            .map(|s| s.vertex_lists().map(Vec::len).sum::<usize>())
             .sum()
     }
 }
@@ -171,8 +214,14 @@ impl PackMesh {
 /// [`aktis_render::mesh::quad_indices`] still applies). This holds the whole world's pack
 /// vertices at once; the app streams sections instead ([`SectionBuilder`],
 /// [`crate::runner::WorldUpload`]).
-pub fn build(mesh: &WorldMesh, grid: &BlockGrid, atlas: &Atlas, ids: &BlockIdMap) -> PackMesh {
-    let builder = SectionBuilder::new(grid, atlas, ids);
+pub fn build(
+    mesh: &WorldMesh,
+    grid: &BlockGrid,
+    atlas: &Atlas,
+    ids: &BlockIdMap,
+    entities: &EntityIdMap,
+) -> PackMesh {
+    let builder = SectionBuilder::new(grid, atlas, ids, entities);
     PackMesh {
         origin: mesh.origin,
         sections: mesh
@@ -192,18 +241,40 @@ pub struct SectionBuilder<'a> {
     block_ids: Vec<i32>,
     water: i32,
     lava: i32,
+    /// `entityId` per entity type (looked up on first use).
+    entity_ids: &'a EntityIdMap,
+    seen: std::cell::RefCell<std::collections::HashMap<u16, i32>>,
 }
 
 impl<'a> SectionBuilder<'a> {
-    /// A builder for sections of `grid`'s world, with `ids` from the pack.
-    pub fn new(grid: &'a BlockGrid, atlas: &'a Atlas, ids: &BlockIdMap) -> Self {
+    /// A builder for sections of `grid`'s world, with `ids` (`block.properties`) and
+    /// `entities` (`entity.properties`) from the pack.
+    pub fn new(
+        grid: &'a BlockGrid,
+        atlas: &'a Atlas,
+        ids: &BlockIdMap,
+        entities: &'a EntityIdMap,
+    ) -> Self {
         Self {
             grid,
             atlas,
             block_ids: grid.states().iter().map(|(_, s)| ids.id(s)).collect(),
             water: ids.id(&BlockState::new("minecraft:water").with("level", "0")),
             lava: ids.id(&BlockState::new("minecraft:lava").with("level", "0")),
+            entity_ids: entities,
+            seen: Default::default(),
         }
+    }
+
+    fn entity_id(&self, origin: &QuadOrigin) -> i32 {
+        let Some(t) = origin.entity_type() else {
+            return -1;
+        };
+        *self
+            .seen
+            .borrow_mut()
+            .entry(t.raw())
+            .or_insert_with(|| self.entity_ids.id(t.as_str()))
     }
 
     /// The pack vertices of section `s` of a mesh whose origin is `mesh_origin`.
@@ -214,35 +285,58 @@ impl<'a> SectionBuilder<'a> {
             "minecraft:lava_cauldron" => self.lava,
             _ => self.water, // waterlogged blocks and always-underwater plants
         };
-        let pass = |data: &MeshData| {
+        let mut groups = std::collections::BTreeMap::new();
+        let mut pass = |data: &MeshData, translucent: bool| {
             let mut out = Vec::with_capacity(data.vertices.len());
             for (quad, origin) in data.vertices.as_chunks::<4>().0.iter().zip(&data.origins) {
                 let own = || self.block_ids[usize::from(origin.state)];
-                let entity = match origin.kind {
-                    QuadKind::Block => PackVertex::entity_bits(own(), -1),
+                // (vertex `mc_Entity`, the group it is drawn in, if not terrain)
+                let (entity, group) = match origin.kind {
+                    QuadKind::Block => (PackVertex::entity_bits(own(), -1), None),
                     QuadKind::Fluid => {
                         let state = grid.states().get(origin.state);
-                        PackVertex::entity_bits(fluid_id(state, own()), 1)
+                        (PackVertex::entity_bits(fluid_id(state, own()), 1), None)
                     }
-                    QuadKind::Entity => PackVertex::NO_ENTITY,
+                    QuadKind::Entity => {
+                        let g = if translucent {
+                            DrawGroup::EntitiesTranslucent
+                        } else {
+                            DrawGroup::Entities
+                        };
+                        (PackVertex::NO_ENTITY, Some((g, self.entity_id(origin))))
+                    }
+                    // Block entities keep their block's `mc_Entity` (as when they were
+                    // terrain) and draw with its id as `blockEntityId`.
+                    QuadKind::BlockEntity => {
+                        let g = if translucent {
+                            DrawGroup::BlockEntitiesTranslucent
+                        } else {
+                            DrawGroup::BlockEntities
+                        };
+                        (PackVertex::entity_bits(own(), -1), Some((g, own())))
+                    }
+                    QuadKind::Beam => (
+                        PackVertex::entity_bits(own(), -1),
+                        Some((DrawGroup::Beams, own())),
+                    ),
                 };
-                out.extend(quad_vertices(
-                    quad,
-                    origin,
-                    s.key,
-                    mesh_origin,
-                    grid,
-                    self.atlas,
-                    entity,
-                ));
+                let v = quad_vertices(quad, origin, s.key, mesh_origin, grid, self.atlas, entity);
+                match group {
+                    None => out.extend(v),
+                    Some(key) => groups.entry(key).or_insert_with(Vec::new).extend(v),
+                }
             }
             out
         };
+        let solid = pass(&s.opaque, false);
+        let cutout = pass(&s.cutout, false);
+        let translucent = pass(&s.translucent, true);
         PackSection {
             key: s.key,
-            solid: pass(&s.opaque),
-            cutout: pass(&s.cutout),
-            translucent: pass(&s.translucent),
+            solid,
+            cutout,
+            translucent,
+            groups,
         }
     }
 }
@@ -327,7 +421,7 @@ fn quad_vertices(
                 snorm8(tangent.z),
                 snorm8(tangent.w),
             ],
-            mid_block: PackVertex::mid_block_bits(mid.extend(-1.0)),
+            mid_block: PackVertex::mid_block_bits(mid.extend(f32::from(quad[i].emission()))),
         }
     })
 }

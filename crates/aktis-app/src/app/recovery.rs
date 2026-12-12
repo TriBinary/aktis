@@ -1,6 +1,7 @@
 //! Autosave, the quit prompt and recovery in the app (M9 task 9, ADR 0022). The timing and
 //! files are `crate::autosave`.
 
+use crate::strings::{fill, tr};
 use std::time::{Instant, SystemTime};
 
 use super::*;
@@ -53,13 +54,21 @@ impl AktisApp {
         self.world_override = None;
         self.mode = ProjectMode::Video;
         self.views.clear();
+        self.variants.clear();
         self.scene = Scene::default();
         self.timeline = Timeline::default();
         self.output = OutputSettings::default();
         self.canvas = Canvas::default();
         self.playhead = 0.0;
         self.camera_override = CameraOverride::default();
-        self.history.reset(&self.scene, &self.timeline, self.canvas);
+        self.history.reset(
+            &self.scene,
+            &self.timeline,
+            self.canvas,
+            &self.views,
+            &self.variants,
+        );
+        self.reset_view_pictures(None);
     }
 
     /// Offers the autosave of the project whose file is `file` (`None` = untitled) when it's
@@ -79,27 +88,16 @@ impl AktisApp {
         let name = project_dir::display_name(self.project_path.as_deref());
         let when = autosave::when(recovery.saved);
         let mut answer = None;
-        egui::Modal::new(egui::Id::unique("recover_autosave")).show(ctx, |ui| {
+        theme::modal(ctx, egui::Id::unique("recover_autosave")).show(ctx, |ui| {
             ui.set_max_width(400.0);
-            ui.heading("Recover unsaved changes?");
-            ui.label(format!(
-                "{name} has changes autosaved {when} that were never saved (the app quit \
-                 without saving them)."
-            ));
+            ui.heading(tr().recover_unsaved_changes);
+            ui.weak(fill(tr().autosaved, &[("name", &name), ("when", &when)]));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui
-                    .button("Recover")
-                    .on_hover_text("Open the autosaved changes; Save keeps them")
-                    .clicked()
-                {
+                if ui.add(theme::primary(tr().recover)).clicked() {
                     answer = Some(true);
                 }
-                if ui
-                    .button("Discard")
-                    .on_hover_text("Delete the autosave and keep the project as saved")
-                    .clicked()
-                {
+                if ui.button(tr().discard).clicked() {
                     answer = Some(false);
                 }
             });
@@ -126,9 +124,13 @@ impl AktisApp {
             && !self.allow_close
             && !self.queue_running
             && !self.quit_confirm
-            && self.has_unsaved_changes()
+            && (self.has_unsaved_changes() || self.any_back_unsaved())
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            // A back project with changes comes to the front to be asked about.
+            if !self.has_unsaved_changes() {
+                self.front_next_unsaved();
+            }
             self.quit_unsaved = true;
         }
         if !self.quit_unsaved {
@@ -136,19 +138,18 @@ impl AktisApp {
         }
         let name = project_dir::display_name(self.project_path.as_deref());
         let mut answer = None;
-        let modal = egui::Modal::new(egui::Id::unique("quit_unsaved")).show(ctx, |ui| {
+        let modal = theme::modal(ctx, egui::Id::unique("quit_unsaved")).show(ctx, |ui| {
             ui.set_max_width(380.0);
-            ui.heading(format!("Save changes to {name} before quitting?"));
-            ui.label("Your changes are lost if you don't save them.");
+            ui.heading(fill(tr().save_changes_to, &[("name", &name)]));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Save").clicked() {
+                if ui.add(theme::primary(tr().save)).clicked() {
                     answer = Some(Some(true));
                 }
-                if ui.button("Don't Save").clicked() {
+                if ui.button(tr().don_t_save).clicked() {
                     answer = Some(Some(false));
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(tr().cancel).clicked() {
                     answer = Some(None);
                 }
             });
@@ -166,6 +167,11 @@ impl AktisApp {
             }
             None => false,
         };
+        // Then each other open project with changes, one at a time.
+        if quit && self.front_next_unsaved() {
+            self.quit_unsaved = true;
+            return;
+        }
         if quit {
             self.allow_close = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

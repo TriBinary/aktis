@@ -1,15 +1,16 @@
 //! Water and lava. Their block models have no geometry (the game draws fluids in code), so
 //! the mesher builds them here: a box per fluid block whose four top corners sit at heights
 //! averaged from the fluid around each corner ([`corner_height`]), so neighbouring blocks
-//! meet in a continuous, sloped surface. Still textures only; no flow textures or animation
-//! (see `docs/subsystems/render-core.md` → "Fluids").
+//! meet in a continuous, sloped surface. Level tops and bottoms take the still texture;
+//! sloped tops take the flowing texture turned along the slope ([`flow_direction`]) and sides
+//! the flowing texture, as in the game (M13 task 5). First animation frame only (see
+//! `docs/subsystems/render-core.md` → "Fluids").
 
 use aktis_assets::{Direction, ResourceLocation};
 use aktis_world::BlockState;
 use glam::{Vec2, Vec3};
 
 use super::Vertex;
-use super::tint::WATER;
 
 /// Which fluid a block holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,7 +22,7 @@ pub(crate) enum FluidKind {
 }
 
 impl FluidKind {
-    /// Texture used for every face.
+    /// Texture of level tops and bottoms.
     pub(crate) fn texture(self) -> ResourceLocation {
         let path = match self {
             Self::Water => "block/water_still",
@@ -30,11 +31,13 @@ impl FluidKind {
         ResourceLocation::parse(path).expect("valid fluid texture location")
     }
 
-    pub(crate) fn tint(self) -> [u8; 3] {
-        match self {
-            Self::Water => WATER,
-            Self::Lava => [255; 3],
-        }
+    /// Texture of sloped tops and sides (M13 task 5).
+    pub(crate) fn flow_texture(self) -> ResourceLocation {
+        let path = match self {
+            Self::Water => "block/water_flow",
+            Self::Lava => "block/lava_flow",
+        };
+        ResourceLocation::parse(path).expect("valid fluid texture location")
     }
 
     pub(crate) fn emission(self) -> u8 {
@@ -235,16 +238,53 @@ pub(crate) fn face(d: Direction, corners: Corners) -> [(Vec3, Vec2); 4] {
     })
 }
 
-/// The four vertices of one fluid face at section-local block position `local`.
+/// Which way a fluid's top flows: down its slope, the negative gradient of the plane
+/// through its four corners, as a unit vector (x, z); `None` for a level top.
+pub(crate) fn flow_direction(corners: Corners) -> Option<Vec2> {
+    let [h00, h01, h11, h10] = corners.0;
+    let dx = (h10 + h11 - h00 - h01) * 0.5;
+    let dz = (h01 + h11 - h00 - h10) * 0.5;
+    let f = Vec2::new(-dx, -dz);
+    (f.length() > 1e-4).then(|| f.normalize())
+}
+
+/// Texture coordinates of a flowing top's corner at block-local `p`: the middle half of the
+/// flowing texture (its frames are drawn at twice the block's scale, as in the game), turned
+/// so the texture's downward axis (+v) points along `flow`.
+pub(crate) fn flow_uv(p: Vec3, flow: Vec2) -> Vec2 {
+    let w = Vec2::new(p.x - 0.5, p.z - 0.5);
+    let side = Vec2::new(flow.y, -flow.x);
+    Vec2::splat(0.5) + 0.5 * Vec2::new(w.dot(side), w.dot(flow))
+}
+
+/// The four vertices of one fluid face at section-local block position `local`, coloured
+/// `tint`. `layers` = (still, flowing) texture layers; without a flowing texture every face
+/// takes the still one as before M13.
 pub(crate) fn face_vertices(
     kind: FluidKind,
     d: Direction,
     corners: Corners,
     local: Vec3,
-    layer: u16,
+    layers: [u16; 2],
+    tint: [u8; 3],
 ) -> [Vertex; 4] {
-    face(d, corners)
-        .map(|(p, uv)| Vertex::new(local + p, uv, layer, kind.tint(), d, true, kind.emission()))
+    let flow = flow_direction(corners);
+    let flowing = layers[1] != u16::MAX
+        && match d {
+            Direction::Up => flow.is_some(),
+            Direction::Down => false,
+            _ => true,
+        };
+    let layer = layers[usize::from(flowing)];
+    face(d, corners).map(|(p, uv)| {
+        let uv = match (flowing, flow) {
+            (false, _) => uv,
+            (true, Some(f)) if d == Direction::Up => flow_uv(p, f),
+            // Sides: the top-left quarter of the flowing texture, as the game draws them.
+            (true, _) => uv * 0.5,
+        };
+        Vertex::new(local + p, uv, layer, tint, d, true, kind.emission())
+    })
 }
 
 #[cfg(test)]
@@ -309,6 +349,64 @@ mod tests {
             .collect();
         assert_eq!(tops.len(), 2);
         assert!(tops.contains(&0.9) && tops.contains(&0.5));
+    }
+
+    #[test]
+    fn flow_runs_down_the_slope_and_turns_the_texture() {
+        // Level: no flow.
+        assert_eq!(flow_direction(Corners::flat(SOURCE_HEIGHT)), None);
+        // Higher at x = 0 than at x = 1: flows east (+x).
+        let east = flow_direction(Corners([0.9, 0.9, 0.5, 0.5])).unwrap();
+        assert!(east.abs_diff_eq(Vec2::X, 1e-6), "{east}");
+        // Higher at z = 0: flows south (+z), the texture unturned (u along x, v along z).
+        let south = flow_direction(Corners([0.9, 0.5, 0.5, 0.9])).unwrap();
+        assert!(south.abs_diff_eq(Vec2::Y, 1e-6), "{south}");
+        let uv = |x: f32, z: f32, f: Vec2| flow_uv(Vec3::new(x, 0.7, z), f);
+        assert!(uv(0.0, 0.0, south).abs_diff_eq(Vec2::splat(0.25), 1e-6));
+        assert!(uv(1.0, 1.0, south).abs_diff_eq(Vec2::splat(0.75), 1e-6));
+        // Flowing east, +v points east: moving east increases v.
+        assert!(uv(1.0, 0.5, east).y > uv(0.0, 0.5, east).y);
+        assert!((uv(0.5, 1.0, east).y - uv(0.5, 0.0, east).y).abs() < 1e-6);
+        // Any flow keeps the middle half's area and its handedness (turned, never mirrored).
+        let signed_area = |f: Vec2| {
+            let [a, b, c] = [uv(0.0, 0.0, f), uv(0.0, 1.0, f), uv(1.0, 1.0, f)];
+            (b - a).perp_dot(c - a)
+        };
+        let reference = signed_area(south);
+        for f in [
+            east,
+            Vec2::new(1.0, 1.0).normalize(),
+            Vec2::new(-0.6, 0.8),
+            -Vec2::Y,
+        ] {
+            assert!((signed_area(f) - reference).abs() < 1e-5, "{f}");
+        }
+        assert!((reference.abs() - 0.25).abs() < 1e-5);
+    }
+
+    #[test]
+    fn sloped_tops_and_sides_take_the_flowing_texture() {
+        let sloped = Corners([0.9, 0.9, 0.5, 0.5]);
+        let level = Corners::flat(SOURCE_HEIGHT);
+        let layer =
+            |d, c| face_vertices(FluidKind::Water, d, c, Vec3::ZERO, [3, 7], [255; 3])[0].layer;
+        assert_eq!(layer(Direction::Up, level), 3);
+        assert_eq!(layer(Direction::Up, sloped), 7);
+        assert_eq!(layer(Direction::North, level), 7);
+        assert_eq!(layer(Direction::Down, sloped), 3);
+        // Without a flowing texture, everything stays still.
+        let still = |d| {
+            face_vertices(
+                FluidKind::Water,
+                d,
+                sloped,
+                Vec3::ZERO,
+                [3, u16::MAX],
+                [255; 3],
+            )[0]
+            .layer
+        };
+        assert_eq!((still(Direction::Up), still(Direction::East)), (3, 3));
     }
 
     #[test]

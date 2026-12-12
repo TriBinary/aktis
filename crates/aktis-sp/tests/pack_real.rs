@@ -8,6 +8,8 @@
 //! timings, the pack's errors and the unset uniforms. Run with `--release`.
 //! `AKTIS_TEST_FAR` (default 0) adds far terrain out to that radius (M8 task 8): the pack is
 //! compiled with `DISTANT_HORIZONS` and draws it with its `dh_*` programs.
+//! `AKTIS_TEST_SP_OPTIONS=NAME=value,…` sets pack options (M24 task 1: coloured-light
+//! options such as Complementary's `COLORED_LIGHTING=256`).
 
 use std::path::Path;
 use std::time::Instant;
@@ -50,6 +52,8 @@ fn shader_pack_renders_a_real_world() {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("pack_real"),
         required_limits: adapter.limits(),
+        // Compute passes and images, as the app asks for them.
+        required_features: adapter.features() & aktis_sp::OPTIONAL_FEATURES,
         ..Default::default()
     }))
     .expect("device");
@@ -76,8 +80,9 @@ fn shader_pack_renders_a_real_world() {
             detail_radius: radius,
             far_radius,
         };
+        let (states, biomes) = grid.tables_mut();
         world
-            .load_far(Dimension::Overworld, &area, grid.states_mut(), |_, _| {})
+            .load_far(Dimension::Overworld, &area, states, biomes, |_, _| {})
             .unwrap()
             .0
     });
@@ -101,9 +106,18 @@ fn shader_pack_renders_a_real_world() {
         distant_horizons: far.is_some(),
         ..Environment::default()
     };
-    let pack = ShaderPack::open(Path::new(&pack_path), &env_).unwrap();
+    let mut pack = ShaderPack::open(Path::new(&pack_path), &env_).unwrap();
+    if let Some(options) = env("AKTIS_TEST_SP_OPTIONS") {
+        let values = options
+            .split(',')
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+            .collect();
+        pack.set_option_values(&values);
+        eprintln!("options: {:?}", pack.option_values());
+    }
     let ids = pack.block_ids();
-    let pack_mesh = geometry::build(&mesh, &grid, &atlas, &ids);
+    let pack_mesh = geometry::build(&mesh, &grid, &atlas, &ids, &pack.entity_ids());
     let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
     renderer.upload_world(&gpu, &pack_mesh, &atlas);
     if let (Some(far), true) = (&far, renderer.has_dh_programs()) {
@@ -113,7 +127,14 @@ fn shader_pack_renders_a_real_world() {
             grid.states(),
             mesh.origin,
         );
-        renderer.upload_far(&gpu, mesh.origin, &far_mesh, far_radius as f32 * 16.0);
+        let sel = grid.selection();
+        renderer.upload_far(
+            &gpu,
+            mesh.origin,
+            &far_mesh,
+            far_radius as f32 * 16.0,
+            (sel.min, sel.max),
+        );
         println!(
             "far terrain to radius {far_radius}: {:.1} MiB on the GPU",
             renderer.far_gpu_bytes() as f64 / 1048576.0
@@ -190,6 +211,7 @@ fn shader_pack_renders_a_real_world() {
                             .min(hi.z - p.z)
                             .max(0.0)
                     }),
+                    biome: None,
                 },
             )
             .unwrap();

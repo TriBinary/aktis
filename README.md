@@ -1,3 +1,5 @@
+<p align="center"><img src="crates/aktis-app/assets/icon/aktis.png" alt="Aktis logo" width="128"></p>
+
 # Aktis
 
 **GPU render studio for Minecraft Java Edition worlds.**
@@ -10,39 +12,50 @@ two engines:
 
 Runs on **macOS (Apple Silicon)** and **Windows**.
 
-> **Status: beta (0.1.1).** All planned milestones (M1–M9) are done and tested by hand on
-> macOS. Windows is built and tested in CI but not yet smoke-tested by hand. Expect rough
-> edges; see the [changelog](CHANGELOG.md) for known limitations and the
-> [roadmap](docs/roadmap.md) for what's next.
-
 ## Features
 
-- Open any Java Edition world (26.3) from the vanilla launcher or Prism Launcher and select
-  an area to render
+- Open any Java Edition world (1.2 to 26.3) or structure file (`.nbt`, `.schem`,
+  `.litematic`) from the vanilla launcher, Prism Launcher, MultiMC forks, CurseForge or the
+  Modrinth App, and pick the area to render on a chunk map, with a clip box
 - Vanilla look from your own Minecraft installation, with resource packs stacked on top
-- Fly-through preview of the selected area
+  and the instance's mod assets in between; biome colours with blending
+- Fly-through preview of the selected area, with live reload while the game has it open
 - Progressive GPU path tracing with LabPBR materials (normal and specular maps, metals,
-  emission) and denoising (Open Image Denoise)
-- Glowing blocks that light their surroundings, refracting water, height fog with light shafts
-- Paintings, item frames and block/item display entities
-- OptiFine/Iris shader packs with shadows and custom textures (BSL and Complementary
-  Reimagined tested), compiled for Metal and DX12/Vulkan
-- Animation: keyframe timeline for camera, sun, sky and fog, real-time playback, render
-  queue, PNG sequences and MP4/MOV video through your own ffmpeg
-- Big worlds: a memory budget, and far terrain out to 512 chunks in every engine around a
-  detail area that follows the camera
-- A Home screen of recent projects; Image projects (views, background renders, a render
-  history with A/B compare) and Video projects (Animate and Deliver pages, output presets,
-  a render queue per project); canvas presets; project folders with autosave and recovery
+  emission), per-block material overrides, refractive glass, subsurface scattering and
+  denoising (Open Image Denoise)
+- Camera and lens: depth of field with aperture shapes, lens shift, orthographic,
+  fisheye, 360° and VR projections, motion blur
+- Sky and atmosphere: physical sky, HDRI, skybox, colour and gradient skies, transparent
+  background, clouds, moon and stars, layered fog with light shafts
+- Water with waves, an endless water plane, clarity, colour and murk
+- Block entities and entities: signs with text, banners, heads, chests, beacon beams,
+  paintings, item frames, armor stands, players with skins, common mobs, and placeable props
+- OptiFine/Iris shader packs with shadows, compute passes, custom textures, coloured block
+  light and an options panel (BSL, Complementary Reimagined and Unbound, Photon and
+  Sildur's Vibrant tested), compiled for Metal and DX12/Vulkan
+- Output: PNG, 16-bit PNG, JPEG and EXR, tonemappers, render passes and light groups,
+  adaptive sampling, tiled renders up to 65 536 px, and `aktis render` on the command line
+- Animation: keyframe timeline with a graph editor for camera, sun, sky, fog and engine
+  settings, animated block textures, real-time playback, render queue, PNG sequences and
+  MP4/MOV video (ffmpeg included in the download)
+- Big worlds: a memory budget, chunk streaming around the camera, cave culling, and far
+  terrain with overhangs out to 512 chunks in every engine
+- A Home screen of recent projects; Image projects (views, variants, background renders, a
+  render history with A/B compare) and Video projects (Animate and Deliver pages, output
+  presets, a render queue per project); templates, several open projects as tabs, dockable
+  panels, project folders with autosave and recovery
+- English and Simplified Chinese UI; on macOS, the system menu bar and opening projects
+  from Finder
 - A simple UI with sensible defaults
-- Not yet: shader-pack options, biome tints, mobs and block entities, headless rendering
 
 ## Requirements
 
 - Minecraft Java Edition installed (Aktis reads vanilla textures from your copy; it never
   ships Mojang assets)
 - A GPU with Metal (macOS) or DirectX 12 / Vulkan (Windows) support
-- Optional: [ffmpeg](https://ffmpeg.org/) for video output
+
+Nothing else to install: the downloads include the denoiser (Open Image Denoise) and an
+[ffmpeg](https://ffmpeg.org/) build (LGPL) for video export.
 
 ## Download
 
@@ -70,7 +83,8 @@ cd aktis
 cargo run --release
 ```
 
-More in [docs/dev/getting-started.md](docs/dev/getting-started.md).
+The first build downloads Open Image Denoise (~50 MB). Video export in a source build uses
+an ffmpeg on your `PATH`, or the one `scripts/build-ffmpeg.sh` builds. More in [docs/dev/getting-started.md](docs/dev/getting-started.md).
 
 ## Documentation
 

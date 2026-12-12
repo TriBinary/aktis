@@ -2,6 +2,7 @@
 //! The Home screen (task 4) shows the list; it's cached here so Home doesn't read every
 //! project file. See `docs/subsystems/app.md` → "Saved state".
 
+use crate::strings::{fill, tr};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -71,8 +72,9 @@ impl RecentProject {
             duration: video.then_some(project.timeline.duration),
             world: project
                 .world
-                .save
+                .structure
                 .as_deref()
+                .or(project.world.save.as_deref())
                 .and_then(Path::file_name)
                 .map(|n| n.to_string_lossy().into_owned()),
             opened,
@@ -166,11 +168,11 @@ pub fn ago(then: u64, now: u64) -> String {
     let secs = now.saturating_sub(then);
     let days = now / 86_400 - then.min(now) / 86_400;
     match secs {
-        0..60 => "just now".to_owned(),
-        60..3600 => format!("{} min ago", secs / 60),
-        _ if days == 0 => format!("{} h ago", secs / 3600),
-        _ if days == 1 => "Yesterday".to_owned(),
-        _ if days < 7 => format!("{days} days ago"),
+        0..60 => tr().just_now.to_owned(),
+        60..3600 => fill(tr().min_ago, &[("minutes", &(secs / 60))]),
+        _ if days == 0 => fill(tr().h_ago, &[("hours", &(secs / 3600))]),
+        _ if days == 1 => tr().yesterday.to_owned(),
+        _ if days < 7 => fill(tr().days_ago, &[("days", &days)]),
         _ => {
             let (y, m, d) = civil_date(then / 86_400);
             format!("{y:04}-{m:02}-{d:02}")
@@ -199,8 +201,9 @@ pub fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// App-wide Minecraft settings, shared by every project: install folders added by hand and,
-/// per game folder, the resource and shader packs offered.
+/// App-wide Minecraft settings, shared by every project: install folders added by hand,
+/// per game folder the resource and shader packs offered, and whether player-head skins are
+/// downloaded.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
@@ -210,6 +213,8 @@ pub struct Library {
     pub packs: BTreeMap<PathBuf, PackChoice>,
     /// Shader packs per game folder.
     pub shader_packs: SavedShaderPacks,
+    /// Download player-head skins from Mojang (M16 task 4); off by default.
+    pub download_skins: bool,
 }
 
 #[cfg(test)]
@@ -335,6 +340,8 @@ mod tests {
                 time: 1.0,
                 value: Value::Scalar(1.0),
                 interp: Interp::Linear,
+                in_handle: None,
+                out_handle: None,
             });
         let e = RecentProject::new(Path::new("/p/Castle.aktis/project.aktis.toml"), &video, 7);
         assert_eq!(e.path, PathBuf::from("/p/Castle.aktis"));

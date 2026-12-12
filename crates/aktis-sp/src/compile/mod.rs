@@ -9,11 +9,15 @@
 //! ```
 
 mod directives;
+mod images;
 mod lex;
 mod patch;
 
+pub use images::{ImageInfo, SampledInfo, WorkGroups};
+
 pub use patch::{
-    DH_MATERIAL_INPUT, ProgramLayout, SHADOW_FILTER_CONSTANT, TextureSlot, UniformSlot,
+    CLIP_MAX, CLIP_MIN, ClipInject, DH_MATERIAL_INPUT, HOLE_MAX, HOLE_MIN, ProgramLayout,
+    REPLAY_GROUP_SIZE, REPLAY_VERTEX_WORDS, SHADOW_FILTER_CONSTANT, TextureSlot, UniformSlot,
     VertexInput, packed_input,
 };
 
@@ -28,6 +32,10 @@ use crate::programs::{ProgramSource, Stage};
 /// original file and line through `#line`).
 #[derive(Debug, thiserror::Error)]
 pub enum CompileError {
+    /// The pack requires Iris features Aktis doesn't support (`iris.features.required`,
+    /// M24 task 2).
+    #[error("the pack needs features Aktis doesn't support: {}", .0.join(", "))]
+    MissingFeatures(Vec<String>),
     /// shaderc couldn't start.
     #[error("can't start the GLSL compiler: {0}")]
     Init(String),
@@ -131,6 +139,14 @@ pub struct CompiledProgram {
     /// `const` declarations seen in active code and directive comments, in order
     /// (`colortex0Format` → `RGBA16`, `shadowMapResolution` → `2048`, …).
     pub consts: Vec<(String, String)>,
+    /// The vertex replay (M24 task 3, ADR 0054): with
+    /// [`ProgramOptions::replay_vertex_writes`] and a vertex stage that writes images, a
+    /// compute program running the vertex stage once per vertex with its writes; the
+    /// program's own vertex stage then leaves them out.
+    pub replay: Option<Box<CompiledProgram>>,
+    /// For a replay: the binding of its vertex storage buffer; the range uniform block
+    /// (`aktis_ReplayFirst`, `aktis_ReplayCount`) is the next binding.
+    pub vertex_buffer: Option<u32>,
 }
 
 impl CompiledProgram {
@@ -155,6 +171,14 @@ pub struct ProgramOptions {
     /// Discard fragments whose first output has an alpha below this (Iris's alpha test:
     /// 0.1 for cutout terrain, or the pack's `alphaTest.<program>`).
     pub alpha_test: Option<f32>,
+    /// Add the clip-box test (M18 task 3): terrain, water, entity and shadow programs.
+    pub clip: bool,
+    /// With `clip`, also discard inside the detail area's columns (`aktis_HoleMin` ..
+    /// `aktis_HoleMax`; M19 task 4, `dh_shadow`).
+    pub hole: bool,
+    /// Image writes in the vertex stage run in a compute replay ([`CompiledProgram::replay`],
+    /// M24 task 3): shadow programs.
+    pub replay_vertex_writes: bool,
 }
 
 /// Compiles programs of a pack. Holds the glslang compiler; make one and reuse it.
@@ -188,8 +212,13 @@ fn naga_stage(stage: Stage) -> naga::ShaderStage {
 }
 
 /// Replaces the `#version` line (glslang can't make SPIR-V from legacy versions; the
-/// patcher writes core GLSL anyway).
+/// patcher writes core GLSL anyway). A file without one gets one (M24 task 1: Sildur's
+/// stage files only `#include` a file that starts with `#version`), with `#line 1` so
+/// line numbers stay the file's.
 fn core_version(src: &str) -> String {
+    if !src.lines().any(|l| l.trim_start().starts_with("#version")) {
+        return format!("#version 450 core\n#line 1\n{src}\n");
+    }
     let mut out: String = src
         .lines()
         .map(|l| {
@@ -203,6 +232,48 @@ fn core_version(src: &str) -> String {
         .join("\n");
     out.push('\n');
     out
+}
+
+/// SPIR-V with every `OpSMod` made `OpSRem` (M24 task 1). glslang writes GLSL's signed `%`
+/// as `OpSMod`, and naga's SPIR-V reader lowers that through 64-bit floats, which the
+/// validator (and Metal) refuse. The two agree whenever both operands are non-negative, and
+/// GLSL leaves `%` undefined otherwise.
+fn smod_to_srem(words: &[u32]) -> Vec<u32> {
+    const OP_SREM: u32 = 138;
+    const OP_SMOD: u32 = 139;
+    let mut out = words.to_vec();
+    let mut i = 5; // after the header
+    while i < out.len() {
+        let count = (out[i] >> 16) as usize;
+        if out[i] & 0xffff == OP_SMOD {
+            out[i] = (out[i] & !0xffff) | OP_SREM;
+        }
+        i += count.max(1);
+    }
+    out
+}
+
+/// SPIR-V words as little-endian bytes (what naga's reader takes).
+fn words_to_bytes(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+
+/// An included file's `#version` lines left empty (the including file has one; lines
+/// keep their numbers).
+fn blank_versions(src: &str) -> String {
+    if !src.contains("#version") {
+        return src.to_string();
+    }
+    src.lines()
+        .map(|l| {
+            if l.trim_start().starts_with("#version") {
+                ""
+            } else {
+                l
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 impl ProgramCompiler {
@@ -226,7 +297,7 @@ impl ProgramCompiler {
                 .ok_or_else(|| format!("include not found: {name} (from {requesting})"))?;
             Ok(ResolvedInclude {
                 resolved_name: name,
-                content: directives::lift(&text),
+                content: blank_versions(&directives::lift(&text)),
             })
         });
         Ok(o)
@@ -297,6 +368,33 @@ impl ProgramCompiler {
                 })?;
             prepared.push((stage, path, text, info));
         }
+        // The clip-box test, if asked for and its varying fits (wgpu guarantees 16
+        // inter-stage locations, 15 for user varyings with the position).
+        let mut clip = None;
+        if options.clip && program.is_graphics() {
+            let mut infos: Vec<patch::StageInfo> =
+                prepared.iter().map(|(_, _, _, i)| i.clone()).collect();
+            let (vs, fs) = infos.split_at_mut(1);
+            let inject = patch::ClipInject::add_to(&mut vs[0], &mut fs[0], options.hole);
+            let staged: Vec<(Stage, &patch::StageInfo)> =
+                stages.iter().copied().zip(infos.iter()).collect();
+            match patch::build_layout(&staged) {
+                Ok(l) if patch::ClipInject::varying_location(&l).is_some_and(|loc| loc < 15) => {
+                    for ((_, _, _, info), new) in prepared.iter_mut().zip(infos) {
+                        *info = new;
+                    }
+                    clip = Some(inject);
+                }
+                _ => log::warn!(
+                    "{name}: no room for the clip box's varying; it won't clip{}",
+                    if options.hole {
+                        " or leave out the detail area"
+                    } else {
+                        ""
+                    }
+                ),
+            }
+        }
         let infos: Vec<(Stage, &patch::StageInfo)> =
             prepared.iter().map(|(s, _, _, i)| (*s, i)).collect();
         let mut layout = patch::build_layout(&infos).map_err(|message| CompileError::Layout {
@@ -305,31 +403,24 @@ impl ProgramCompiler {
         })?;
 
         // Emit, compile, translate.
-        let mut compiled = Vec::new();
-        for (stage, path, text, info) in &prepared {
-            let glsl = patch::emit(text, *stage, info, &layout, options.alpha_test).map_err(
-                |message| CompileError::Patch {
-                    program: name.clone(),
-                    path: path.clone(),
-                    message,
-                },
-            )?;
+        let translate = |glsl: String, stage: Stage, path: &str, replayed: bool| {
             let opts = self.options(pack)?;
             let spv = self
                 .compiler
-                .compile_into_spirv(&glsl, shader_kind(*stage), path, "main", Some(&opts))
+                .compile_into_spirv(&glsl, shader_kind(stage), path, "main", Some(&opts))
                 .map_err(|e| CompileError::Glslang {
                     program: name.clone(),
-                    path: path.clone(),
+                    path: path.to_string(),
                     message: e.to_string(),
                 })?;
             let naga_err = |message: String| CompileError::Naga {
                 program: name.clone(),
-                path: path.clone(),
+                path: path.to_string(),
                 message,
             };
+            let words = smod_to_srem(spv.as_binary());
             let module = naga::front::spv::parse_u8_slice(
-                spv.as_binary_u8(),
+                words_to_bytes(&words).as_slice(),
                 &naga::front::spv::Options {
                     // The patch already converts GL clip space (ADR 0014).
                     adjust_coordinate_space: false,
@@ -340,25 +431,84 @@ impl ProgramCompiler {
             if !module
                 .entry_points
                 .iter()
-                .any(|e| e.stage == naga_stage(*stage))
+                .any(|e| e.stage == naga_stage(stage))
             {
                 return Err(naga_err("no entry point".into()));
             }
             let mut module = module;
+            if replayed {
+                zero_lod(&mut module);
+            }
             validate(&module, &glsl).map_err(naga_err)?;
             // Drop what the entry point never reaches (packs declare many textures they
             // don't use in every program), then validate the result for its info.
             naga::compact::compact(&mut module, naga::compact::KeepUnused::No);
+            // Images get only the access the stage uses (M19 task 2): wgpu allows
+            // read-write images in few formats.
+            images::narrow_image_access(&mut module);
             let info = validate(&module, &glsl).map_err(naga_err)?;
-            compiled.push(CompiledStage {
-                stage: *stage,
-                path: path.clone(),
+            Ok(CompiledStage {
+                stage,
+                path: path.to_string(),
                 module,
                 info,
                 glsl,
-            });
+            })
+        };
+        let patch_err = |path: &str| {
+            let (name, path) = (name.clone(), path.to_string());
+            move |message| CompileError::Patch {
+                program: name,
+                path,
+                message,
+            }
+        };
+        let mut compiled = Vec::new();
+        let mut replay_stage = None;
+        for (stage, path, text, info) in &prepared {
+            let emit = |strip: bool| {
+                patch::emit(
+                    text,
+                    *stage,
+                    info,
+                    &layout,
+                    options.alpha_test,
+                    clip.as_ref(),
+                    strip,
+                )
+                .map_err(patch_err(path))
+            };
+            let replayed = options.replay_vertex_writes
+                && *stage == Stage::Vertex
+                && lex::tokenize(text).iter().any(|t| {
+                    t.is_ident("imageStore")
+                        || matches!(t, lex::Tok::Ident(i) if i.starts_with("imageAtomic"))
+                });
+            let glsl = emit(false)?;
+            if replayed {
+                let binding = next_binding(&layout);
+                let replay =
+                    patch::replay(&glsl, binding, clip.as_ref()).map_err(patch_err(path))?;
+                replay_stage = Some((translate(replay, Stage::Compute, path, true)?, binding));
+                compiled.push(translate(emit(true)?, *stage, path, false)?);
+            } else {
+                compiled.push(translate(glsl, *stage, path, false)?);
+            }
         }
         fill_offsets(&mut layout, &compiled);
+        let replay = replay_stage.map(|(stage, binding)| {
+            let mut layout = layout.clone();
+            prune_textures(&mut layout, std::slice::from_ref(&stage));
+            Box::new(CompiledProgram {
+                name: name.clone(),
+                stages: vec![stage],
+                layout,
+                draw_buffers: None,
+                consts: Vec::new(),
+                replay: None,
+                vertex_buffer: Some(binding),
+            })
+        });
         prune_textures(&mut layout, &compiled);
 
         let fs_info = prepared
@@ -376,15 +526,51 @@ impl ProgramCompiler {
             layout,
             draw_buffers,
             consts,
+            replay,
+            vertex_buffer: None,
         })
     }
+}
+
+/// Samples with an implicit or biased level of detail take level 0 (M24 task 3): a vertex
+/// stage replayed as compute samples as GL's vertex stages do, and Metal kernels can't
+/// pick a level themselves.
+fn zero_lod(module: &mut naga::Module) {
+    let functions = module
+        .functions
+        .iter_mut()
+        .map(|(_, f)| f)
+        .chain(module.entry_points.iter_mut().map(|e| &mut e.function));
+    for f in functions {
+        for (_, e) in f.expressions.iter_mut() {
+            if let naga::Expression::ImageSample { level, .. } = e
+                && matches!(level, naga::SampleLevel::Auto | naga::SampleLevel::Bias(_))
+            {
+                *level = naga::SampleLevel::Zero;
+            }
+        }
+    }
+}
+
+/// The first binding after the uniform block, every texture and every sampler of `layout`.
+fn next_binding(layout: &ProgramLayout) -> u32 {
+    layout
+        .textures
+        .iter()
+        .flat_map(|t| [Some(t.texture_binding), t.sampler_binding])
+        .flatten()
+        .max()
+        .map_or(1, |b| b + 1)
 }
 
 /// Validates a module; errors are rendered against the patched GLSL.
 fn validate(module: &naga::Module, glsl: &str) -> Result<naga::valid::ModuleInfo, String> {
     naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::default(),
+        // `packHalf2x16`/`unpackHalf2x16` (M24 task 1: Photon's coloured lights, the vertex
+        // replay's lightmap decoding). wgpu grants it on Metal, DX12 and Vulkan
+        // (`DownlevelFlags::SHADER_F16_IN_F32`).
+        naga::valid::Capabilities::default() | naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
     )
     .validate(module)
     .map_err(|e| e.emit_to_string(glsl))

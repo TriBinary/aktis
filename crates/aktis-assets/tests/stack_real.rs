@@ -37,4 +37,20 @@ fn reads_real_client_jar() {
     let format = stack.game_pack_format();
     eprintln!("resource-pack format: {format:?}");
     assert!(format.is_some(), "version.json has no pack_version");
+
+    // M21 task 12: the default font's Unicode fallback (`unihex`) has Chinese.
+    let started = std::time::Instant::now();
+    let font =
+        aktis_assets::Font::load_for(&stack, &aktis_assets::Font::default_id(), "中文".chars())
+            .expect("default font");
+    let zhong = font
+        .glyph('中')
+        .and_then(|g| g.bitmap)
+        .expect("中 from unihex");
+    eprintln!(
+        "unihex: 中 is {} texels wide, loaded in {:?}",
+        zhong.width,
+        started.elapsed()
+    );
+    assert_eq!((zhong.height, zhong.scale), (16, 0.5));
 }

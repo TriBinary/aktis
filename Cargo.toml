@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/aktis-app"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -18,7 +18,8 @@ aktis-assets = { path = "crates/aktis-assets" }
 aktis-world = { path = "crates/aktis-world" }
 aktis-scene = { path = "crates/aktis-scene" }
 aktis-render = { path = "crates/aktis-render" }
-aktis-pt = { path = "crates/aktis-pt" }
+# default-features = false: aktis-app turns `denoise` on through its own default feature.
+aktis-pt = { path = "crates/aktis-pt", default-features = false }
 aktis-sp = { path = "crates/aktis-sp" }
 
 # --- GPU & UI ---
@@ -27,6 +28,8 @@ wgpu = "30"
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
 # monochrome_emoji_fonts: the symbols the UI draws (⏶ ⏷ ✕ ⚠ ▲ ▼); without it they are boxes.
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
+# Dockable workspace panels (ADR 0048); 0.22 is the release for egui 0.37.
+egui_dock = { version = "0.22", features = ["serde"] }
 naga = "30"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
@@ -41,10 +44,19 @@ ron = "0.12"
 
 # --- Minecraft formats ---
 zip = { version = "9", default-features = false, features = ["deflate"] }
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "hdr", "exr", "jpeg"] }
+# Multi-layer OpenEXR output (M15 task 1): `image` writes only one RGBA layer. Same release
+# `image` already pulls in.
+exr = "1.74"
+# Streamed PNG output of tiled frames (M22 task 7): rows written as tiles finish. Same
+# release `image` already pulls in.
+png = "0.18"
 fastanvil = "0.32"
 fastnbt = "2"
 flate2 = "1"
+# Render dumps (M15 task 6): the accumulation compressed with zstd level 3 (libzstd built
+# from source through `cc`).
+zstd = "0.13"
 
 # --- utilities ---
 thiserror = "2"
@@ -53,20 +65,32 @@ log = "0.4"
 env_logger = "0.11"
 rayon = "1"
 directories = "6"
+# Player-head skins (M16 task 4): the base64 `textures` property of profiles.
+base64 = "0.22"
+# Downloading player-head skins when the user turns it on (M16 task 4); rustls, no OpenSSL.
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 rfd = "0.18"
 # Move project folders to the Trash / Recycle Bin from the Home screen (M9 task 4).
 trash = "5"
 # Total system RAM for the memory budget's Auto setting (ADR 0020); only the memory part.
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+# Build-time only, Windows hosts: embeds the app icon and version info in aktis.exe.
+winresource = "0.1"
+# macOS only (M23): Finder's "open documents" Apple events (task 4, ADR 0047) and the
+# native menu bar (task 6). The same releases winit already pulls in.
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSAppleEventDescriptor", "NSAppleEventManager", "NSNotification", "NSString", "NSURL"] }
+# The native macOS menu bar (M23 task 6); no GTK (only built on macOS).
+muda = { version = "0.22", default-features = false }
 
 # shaderc: GLSL -> SPIR-V for shader packs (aktis-sp, ADR 0004). Always builds glslang from
 # source (no system/Vulkan SDK library); needs CMake, Python 3 and a C++ toolchain.
 shaderc = { version = "0.10", features = ["build-from-source"] }
 
-# --- planned (declared here, not yet used by any crate) ---
-# oidn: Intel Open Image Denoise (aktis-pt, optional feature `denoise`, ADR 0011). Links the
-# OIDN library from OIDN_DIR (scripts/fetch-oidn.sh) or pkg-config; the crate's version follows
-# OIDN's, keep it on the release scripts/fetch-oidn.sh pins.
+# oidn: Intel Open Image Denoise (aktis-pt, feature `denoise`, on by default; ADR 0011,
+# ADR 0024). Links the OIDN library from OIDN_DIR: `.oidn/auto` (.cargo/config.toml), which
+# crates/aktis-pt/build.rs fills with the pinned package. The crate's version follows OIDN's;
+# keep it on the release that build.rs and scripts/fetch-oidn.sh pin.
 oidn = "2.5"
 
 [workspace.lints.rust]

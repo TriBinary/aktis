@@ -21,6 +21,7 @@ aktis-pt.workspace = true
 aktis-sp.workspace = true
 eframe.workspace = true
 egui.workspace = true
+egui_dock.workspace = true
 glam.workspace = true
 serde.workspace = true
 rfd.workspace = true
@@ -31,15 +32,39 @@ anyhow.workspace = true
 toml.workspace = true
 log.workspace = true
 env_logger.workspace = true
+# `aktis render` opens a GPU device of its own (M15 task 11).
+pollster.workspace = true
+# Player-head skins (M16 task 4): downloads when the user turns them on, the OS cache
+# folder, Mojang's JSON answers.
+ureq.workspace = true
+directories.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
+# Skin tests encode a profile's `textures` property.
+base64.workspace = true
 ron.workspace = true
-pollster.workspace = true
+# The command-line test writes a handmade save's gzip `level.dat`.
+flate2.workspace = true
+# …and its handmade client jar.
+zip.workspace = true
+# The structure loader test writes a handmade structure file (M18 task 4).
+fastnbt.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
 
 [features]
-# Denoising with Intel Open Image Denoise (ADR 0011); release builds turn it on.
+default = ["denoise"]
+# Denoising with Intel Open Image Denoise (ADR 0011, ADR 0024). On by default;
+# `--no-default-features` leaves it out.
 denoise = ["aktis-pt/denoise"]
+
+# Finder opening projects and the native menu bar (M23 tasks 4 and 6).
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-foundation.workspace = true
+muda.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { workspace = true, features = ["x11", "wayland"] }

@@ -68,6 +68,8 @@ fn flight(eye: Vec3, frames: u32) -> (Scene, Timeline) {
         time: t,
         value: v,
         interp: Interp::Smooth,
+        in_handle: None,
+        out_handle: None,
     };
     let pos = tl.track_mut(Property::CameraPosition);
     pos.set_key(key(0.0, Value::Vec3(eye)));
@@ -133,6 +135,7 @@ fn warmed(gpu: &GpuContext, sp: &mut ShaderPackEngine, scene: &Scene, warm: u32)
         scene,
         resolution: (1920, 1080),
         clock: aktis_render::FrameClock::animation(0, 30),
+        shutter: &[],
     };
     for _ in 0..warm {
         sp.render(gpu, &input).unwrap();
@@ -164,6 +167,7 @@ fn m7_frame_times() {
     let request = crate::loader::LoadRequest {
         jar: jar.into(),
         packs: Vec::new(),
+        mods: Vec::new(),
         max_texture_size: aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
         world: world.into(),
         radius,
@@ -172,12 +176,16 @@ fn m7_frame_times() {
         min_y: -64,
         max_y: 319,
         memory_budget_gb: 0,
+        look: Default::default(),
+        chunks: None,
+        structure: None,
     };
     let all = crate::loader::Residency {
         preview: true,
         path_tracer: true,
     };
-    let mut task = crate::loader::LoadTask::spawn(request, None, all, None, || {});
+    let mut task =
+        crate::loader::LoadTask::spawn(request, Default::default(), None, all, None, None, || {});
     let mut w = loop {
         match task.poll() {
             crate::loader::LoadPoll::Running => std::thread::sleep(Duration::from_millis(20)),
@@ -198,14 +206,16 @@ fn m7_frame_times() {
     pt.upload_world(&gpu, &quad_grid, mesh.origin, w.assets.textures())
         .unwrap();
     let eye = w.center.as_vec3() + Vec3::new(0.5, 24.0, 0.5);
-    drop((mesh, quad_grid));
+    drop(quad_grid);
     let pack_world = Arc::new(PackWorld {
         grid: Arc::clone(&w.grid),
-        entities: Arc::clone(&w.entities),
-        assets: w.assets,
+        entities: Arc::clone(&w.shown_entities),
+        assets: Arc::new(w.assets),
         celestial: w.celestial,
+        stack: Arc::clone(&w.stack),
         render_distance: (radius as f32 + 0.5) * 16.0,
         far: None,
+        mesh: Arc::new(mesh),
     });
     let mut sp = ShaderPackEngine::default();
     let (scene, timeline) = flight(eye, frames);
@@ -221,6 +231,8 @@ fn m7_frame_times() {
                 bounces: 5,
                 pbr: true,
                 denoise,
+                temporal_denoise: false,
+                lighting: Default::default(),
             },
             scene: scene.clone(),
             timeline: timeline.clone(),
@@ -231,6 +243,11 @@ fn m7_frame_times() {
                 name: "f".into(),
             },
             skip_existing: false,
+            shutter_angle: 0,
+            output: crate::job::FrameOutput::default(),
+            dumps: None,
+            seed_offset: 0,
+            follow_camera: false,
         }
     };
 
@@ -266,7 +283,14 @@ fn m7_frame_times() {
     for pack in &packs {
         let name = crate::packs::pack_name(pack);
         let t = Instant::now();
-        crate::shader_pack::build_now(&gpu, &mut sp, pack, Arc::clone(&pack_world)).unwrap();
+        crate::shader_pack::build_now(
+            &gpu,
+            &mut sp,
+            pack,
+            &Default::default(),
+            Arc::clone(&pack_world),
+        )
+        .unwrap();
         eprintln!("{name}: built in {:.1} s", t.elapsed().as_secs_f64());
         {
             let mut engines = JobEngines {
@@ -327,11 +351,15 @@ fn m7_frame_times() {
             crate::output::OutputFormat::Mp4H265,
             crate::output::OutputFormat::MovProres,
         ] {
+            let Some(codec) = ffmpeg.codec(format) else {
+                continue;
+            };
             let output = out.join(format!("bench.{}", format.extension()));
             let input = crate::ffmpeg::EncodeInput {
-                format,
+                codec,
                 quality: format.default_quality(),
                 fps: 30,
+                size: [1920, 1080],
                 pattern: crate::job::frame_pattern(
                     &out.join("preview"),
                     "f",
@@ -340,6 +368,7 @@ fn m7_frame_times() {
                 start_number: 1,
                 frames,
                 output: output.clone(),
+                alpha: false,
             };
             let t = Instant::now();
             crate::ffmpeg::Encoder::spawn(&ffmpeg.path, &input)
@@ -347,8 +376,9 @@ fn m7_frame_times() {
                 .wait()
                 .unwrap();
             eprintln!(
-                "| {} | {:.1} s | {:.1} MB |",
+                "| {} ({}) | {:.1} s | {:.1} MB |",
                 format.label(),
+                codec.name(),
                 t.elapsed().as_secs_f64(),
                 std::fs::metadata(&output).unwrap().len() as f64 / 1e6
             );

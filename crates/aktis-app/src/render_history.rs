@@ -1,10 +1,14 @@
 //! An Image project's render history (M9 task 8, ADR 0022): finished renders as
 //! `renders/NNNN.png` in the project folder, listed in `renders/index.toml` with how each was
-//! made. The last [`KEEP`] are kept; pinned ones never drop. See
+//! made. Path-traced renders also keep their radiance as `NNNN.exr`, and progress snapshots
+//! as `NNNN_s0064.png` (M15). The last [`KEEP`] are kept; pinned ones never drop. See
 //! `docs/subsystems/app.md` → "Image workspace".
 
+use crate::strings::{fill, tr};
 use std::path::{Path, PathBuf};
 
+use aktis_render::export::{self, ImageFormat};
+use aktis_scene::Tonemapper;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +46,9 @@ pub struct RenderEntry {
     /// Stopped before its sample count (the image as far as it got).
     #[serde(default)]
     pub partial: bool,
+    /// The tonemapper the PNG was made with (M15): exports from the EXR copy use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tonemapper: Option<Tonemapper>,
 }
 
 /// The renders, oldest first.
@@ -137,16 +144,106 @@ impl RenderHistory {
     }
 }
 
-/// Deletes `files` from the project folder's `renders/` (missing ones are fine).
-pub fn delete_files(root: &Path, files: &[String]) {
-    for f in files {
-        let path = RenderHistory::path(root, f);
-        if let Err(e) = std::fs::remove_file(&path)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            log::warn!("can't delete {}: {e}", path.display());
+/// The EXR copy of `file` in the project folder `root` (`0004.png` → `0004.exr`; M15).
+pub fn float_copy(root: &Path, file: &str) -> PathBuf {
+    RenderHistory::path(root, file).with_extension("exr")
+}
+
+/// The render dump of `file` (M15 task 6): `dumps/0004.dump` in the project folder.
+pub fn dump_path(root: &Path, file: &str) -> PathBuf {
+    root.join(crate::dumps::FOLDER).join(format!(
+        "{}.{}",
+        file.trim_end_matches(".png"),
+        aktis_pt::dump::EXTENSION
+    ))
+}
+
+/// The render dumps of `file` that exist: `dumps/0004.dump`, or its tiles'
+/// `dumps/0004.t01.dump`… (M15 task 9).
+pub fn dump_files(root: &Path, file: &str) -> Vec<PathBuf> {
+    let path = dump_path(root, file);
+    let mut found = crate::dumps::tile_files(&path);
+    if path.is_file() {
+        found.insert(0, path);
+    }
+    found
+}
+
+/// The files that belong to `file`: its EXR copy and its progress snapshots
+/// (`0004_s0064.png`) in `renders/`, and its dumps, those that exist.
+pub fn companions(root: &Path, file: &str) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = [float_copy(root, file)]
+        .into_iter()
+        .filter(|p| p.is_file())
+        .chain(dump_files(root, file))
+        .collect();
+    let stem = file.trim_end_matches(".png");
+    let prefix = format!("{stem}_s");
+    if let Ok(entries) = std::fs::read_dir(root.join(FOLDER)) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let is_snapshot = name
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.strip_suffix(".png"))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+            if is_snapshot {
+                found.push(entry.path());
+            }
         }
     }
+    found
+}
+
+/// Deletes `files` and their [`companions`] from the project folder's `renders/` (missing
+/// ones are fine).
+pub fn delete_files(root: &Path, files: &[String]) {
+    for f in files {
+        let mut paths = vec![RenderHistory::path(root, f)];
+        paths.extend(companions(root, f));
+        for path in paths {
+            if let Err(e) = std::fs::remove_file(&path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("can't delete {}: {e}", path.display());
+            }
+        }
+    }
+}
+
+/// Whether `file` can be exported as `format`: always for PNG and JPEG; 16-bit PNG and EXR
+/// need its EXR copy (M15 answer 9).
+pub fn can_export(root: &Path, file: &str, format: ImageFormat) -> bool {
+    !format.wants_radiance() || float_copy(root, file).is_file()
+}
+
+/// Exports `entry` from the project folder `root` to `to` as `format` (M15 task 1): PNG is a
+/// copy of the render; JPEG re-encodes it; 16-bit PNG and EXR come from the EXR copy
+/// (tonemapped with the render's tonemapper for the PNG).
+pub fn export(
+    root: &Path,
+    entry: &RenderEntry,
+    format: ImageFormat,
+    to: &Path,
+) -> anyhow::Result<()> {
+    let png = RenderHistory::path(root, &entry.file);
+    let fail = || fill(tr().can_t_export_to, &[("path", &to.display())]);
+    match format {
+        ImageFormat::Png => {
+            std::fs::copy(&png, to).with_context(fail)?;
+        }
+        ImageFormat::Jpeg => {
+            let image = image::open(&png).with_context(fail)?.to_rgba8();
+            let size = image.dimensions();
+            export::write_jpeg(to, size.0, size.1, &image.into_raw()).with_context(fail)?;
+        }
+        ImageFormat::Png16 | ImageFormat::Exr => {
+            let copy = float_copy(root, &entry.file);
+            let hdr = export::read_exr(&copy).with_context(fail)?;
+            let tonemapper = entry.tonemapper.unwrap_or_default();
+            export::save_hdr(to, format, &hdr, Some(tonemapper), &[]).with_context(fail)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -164,6 +261,7 @@ mod tests {
             created: 1,
             pinned: false,
             partial: false,
+            tonemapper: None,
         }
     }
 
@@ -199,6 +297,88 @@ mod tests {
             Some("0004.png".to_owned())
         );
         assert!(h.remove("0004.png").is_none());
+    }
+
+    #[test]
+    fn companions_go_with_their_render_and_exports_convert() {
+        let root = std::env::temp_dir().join(format!("aktis-renders-c-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join(FOLDER);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rgba = [255u8, 128, 0, 255, 0, 0, 0, 255];
+        export::write_png(&dir.join("0004.png"), 2, 1, &rgba).unwrap();
+        for name in [
+            "0004_s0064.png",
+            "0004_s0128.png",
+            "0004_sx.png",
+            "0040_s0064.png",
+        ] {
+            std::fs::write(dir.join(name), b"png").unwrap();
+        }
+        std::fs::create_dir_all(root.join(crate::dumps::FOLDER)).unwrap();
+        std::fs::write(dump_path(&root, "0004.png"), b"dump").unwrap();
+        std::fs::write(dump_path(&root, "0040.png"), b"dump").unwrap();
+        let tile = crate::dumps::tile_file(&dump_path(&root, "0004.png"), 1);
+        std::fs::write(&tile, b"dump").unwrap();
+        let mut found: Vec<String> = companions(&root, "0004.png")
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "0004.dump",
+                "0004.t02.dump",
+                "0004_s0064.png",
+                "0004_s0128.png"
+            ]
+        );
+
+        // Without an EXR copy only the 8-bit formats.
+        let mut e = entry("0004.png");
+        e.size = (2, 1);
+        assert!(can_export(&root, "0004.png", ImageFormat::Jpeg));
+        assert!(!can_export(&root, "0004.png", ImageFormat::Exr));
+        let out = root.join("out.jpg");
+        export(&root, &e, ImageFormat::Jpeg, &out).unwrap();
+        assert_eq!(image::image_dimensions(&out).unwrap(), (2, 1));
+        assert!(export(&root, &e, ImageFormat::Png16, &root.join("x.png")).is_err());
+
+        // With one: 16-bit from the radiance through the render's tonemapper; EXR as it is.
+        let hdr = export::HdrImage {
+            size: (2, 1),
+            rgba: vec![[4.0, 1.0, 0.25, 1.0], [0.0, 0.0, 0.0, 0.5]],
+        };
+        export::save_hdr(
+            &float_copy(&root, "0004.png"),
+            ImageFormat::Exr,
+            &hdr,
+            None,
+            &[],
+        )
+        .unwrap();
+        e.tonemapper = Some(Tonemapper::Reinhard);
+        let out = root.join("out16.png");
+        export(&root, &e, ImageFormat::Png16, &out).unwrap();
+        let back = image::open(&out).unwrap().to_rgba16().into_raw();
+        assert_eq!(back, hdr.to_srgb16(Some(Tonemapper::Reinhard)));
+        let out = root.join("out.exr");
+        export(&root, &e, ImageFormat::Exr, &out).unwrap();
+        assert_eq!(export::read_exr(&out).unwrap(), hdr);
+
+        // Deleting the render takes its companions.
+        delete_files(&root, &["0004.png".to_owned()]);
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["0004_sx.png", "0040_s0064.png"]);
+        assert!(!dump_path(&root, "0004.png").exists());
+        assert!(!tile.exists(), "tile dumps go too");
+        assert!(dump_path(&root, "0040.png").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

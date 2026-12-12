@@ -8,6 +8,7 @@
 //! `docs/subsystems/far-terrain.md` → "Measurements"); re-measure them when meshing or an
 //! engine's data changes.
 
+use crate::strings::{fill, tr};
 use std::sync::OnceLock;
 
 use crate::project_file::EngineChoice;
@@ -37,13 +38,17 @@ const KIB: u64 = 1024;
 /// | Engine | Measured per chunk (radius 16 → 32) | KiB used |
 /// |---|---|---|
 /// | Preview | ≤ 0.6 MB (grid, CPU mesh, preview buffers) | 600 |
-/// | Path Tracer | 1.39–1.46 MB (grid, mesh, quad grid, preview, path tracer) | 1 450 |
-/// | Shader Pack (BSL) | 0.92–1.18 MB (grid, mesh freed as it streams, pack vertices) | 1 180 |
+/// | Path Tracer | 1.39–1.46 MB (grid, mesh, quad grid, preview, path tracer) | 1 500 |
+/// | Shader Pack (BSL) | 0.92–1.18 MB (grid, mesh freed as it streams, pack vertices) | 1 500 |
+///
+/// Since the CPU keeps the mesh (ADR 0051, M22 task 5) the benchmark's peak at radius 64
+/// grew by 58 KiB per chunk with the path tracer and its shader-pack steady state by
+/// 320 KiB per chunk (the mesh no longer freed as it streams), added to the fitted costs.
 pub fn peak_per_chunk(engine: EngineChoice) -> u64 {
     KIB * match engine {
         EngineChoice::Preview => 600,
-        EngineChoice::PathTracer => 1450,
-        EngineChoice::ShaderPack => 1180,
+        EngineChoice::PathTracer => 1500,
+        EngineChoice::ShaderPack => 1500,
     }
 }
 
@@ -104,6 +109,27 @@ impl Budget {
         far_columns(rings, detail_radius, far_radius) * self.per_far_column
     }
 
+    /// Estimated peak bytes of the far terrain around a chunk set (M18 task 2): the square
+    /// out to `far_radius` around chunk `center` without a detail radius
+    /// (`rings` around `center`), less the set's chunks at their levels. Set chunks that
+    /// aren't saved are subtracted too, so it may come out a little low.
+    pub fn far_around(
+        &self,
+        rings: &[u64],
+        set: &aktis_world::ChunkSet,
+        center: (i32, i32),
+        far_radius: i32,
+    ) -> u64 {
+        use aktis_world::lod::{level_for_offset, side};
+        let inside: u64 = set
+            .iter()
+            .map(|(x, z)| (x - center.0).abs().max((z - center.1).abs()))
+            .filter(|&d| d <= far_radius)
+            .map(|d| (side(level_for_offset(d + 1)) as u64).pow(2))
+            .sum();
+        far_columns(rings, -1, far_radius).saturating_sub(inside) * self.per_far_column
+    }
+
     /// Estimated peak bytes for `chunks` saved chunks.
     pub fn estimate(&self, chunks: u64) -> u64 {
         FIXED_BYTES + chunks * self.per_chunk
@@ -132,19 +158,21 @@ pub fn detail_chunks(rings: &[u64], radius: i32) -> u64 {
     rings.iter().take(radius.max(-1) as usize + 1).sum()
 }
 
-/// Peak bytes per far column for `engine`, rounded up. Every engine keeps the column (8 B);
-/// about 1.1 far quads per column were measured on the test saves (M8 task 6).
+/// Peak bytes per far column for `engine`, rounded up. Every engine keeps the column (10 B)
+/// and its gaps (M22 task 4: 10 B each, 0.06–0.23 per column on the test saves). Far
+/// overhangs raised the far quads from ~1.1 to 1.5–1.9 per column (`Test` 1.52, `Test2`
+/// 1.86 at far radius 64–128); the costs below use `Test2`'s.
 ///
 /// | Engine | What else is alive at the peak | B |
 /// |---|---|---|
-/// | Preview | the far mesh on the CPU before upload and on the GPU (2 × ~54 B) | 120 |
-/// | Path Tracer | the preview's, plus its packed column on the CPU and GPU (2 × 8 B; task 7) | 140 |
-/// | Shader Pack | the far mesh (~54 B), its pack vertices on the CPU until upload and on the GPU (2 × ~194 B; task 8) | 460 |
+/// | Preview | the far mesh on the CPU before upload and on the GPU (2 × ~93 B) | 200 |
+/// | Path Tracer | the preview's, plus its packed column, gap word, light word and gap records on the CPU and GPU (2 × ~23 B; task 7, M22 tasks 4 and 6) and its light source (2 × 4 B) | 260 |
+/// | Shader Pack | the far mesh (~93 B), its pack vertices on the CPU until upload and on the GPU (2 × ~330 B; task 8) | 770 |
 pub fn far_per_column(engine: EngineChoice) -> u64 {
     match engine {
-        EngineChoice::Preview => 120,
-        EngineChoice::PathTracer => 140,
-        EngineChoice::ShaderPack => 460,
+        EngineChoice::Preview => 200,
+        EngineChoice::PathTracer => 260,
+        EngineChoice::ShaderPack => 770,
     }
 }
 
@@ -165,9 +193,9 @@ pub fn far_columns(rings: &[u64], detail_radius: i32, far_radius: i32) -> u64 {
 pub fn gb_label(bytes: u64) -> String {
     let gb = bytes as f64 / 1e9;
     if gb >= 10.0 {
-        format!("{gb:.0} GB")
+        fill(tr().gb, &[("gb", &format!("{:.0}", gb))])
     } else {
-        format!("{gb:.1} GB")
+        fill(tr().gb, &[("gb", &format!("{:.1}", gb))])
     }
 }
 
@@ -194,17 +222,35 @@ impl Fitted {
         self.radius < self.requested
     }
 
-    /// "Detail radius lowered from 64 to 40 to fit the 32 GB memory budget", or `None` if it
-    /// wasn't.
+    /// Whether the load is over the budget all the same (a chunk set, which is never
+    /// shrunk, or radius 0).
+    pub fn over(&self) -> bool {
+        self.estimate > self.budget
+    }
+
+    /// "Detail radius lowered from 64 to 40 to fit the 32 GB memory budget", or, when it
+    /// still doesn't fit, "Needs ≈ 40 GB, over the 32 GB memory budget"; `None` otherwise.
     pub fn message(&self) -> Option<String> {
-        self.lowered().then(|| {
-            format!(
-                "Detail radius lowered from {} to {} to fit the {} memory budget.",
-                self.requested,
-                self.radius,
-                gb_label(self.budget)
-            )
-        })
+        if self.lowered() {
+            Some(fill(
+                tr().detail_radius_lowered_from_to_to,
+                &[
+                    ("requested", &self.requested),
+                    ("radius", &self.radius),
+                    ("budget", &(gb_label(self.budget))),
+                ],
+            ))
+        } else if self.over() {
+            Some(fill(
+                tr().needs_about_over_the_memory_budget,
+                &[
+                    ("need", &(gb_label(self.estimate))),
+                    ("budget", &(gb_label(self.budget))),
+                ],
+            ))
+        } else {
+            None
+        }
     }
 }
 
@@ -233,7 +279,7 @@ mod tests {
         assert_eq!(b.per_chunk, peak_per_chunk(EngineChoice::PathTracer));
         assert!(peak_per_chunk(EngineChoice::Preview) < peak_per_chunk(EngineChoice::ShaderPack));
         assert!(
-            peak_per_chunk(EngineChoice::ShaderPack) < peak_per_chunk(EngineChoice::PathTracer)
+            peak_per_chunk(EngineChoice::ShaderPack) <= peak_per_chunk(EngineChoice::PathTracer)
         );
         assert_eq!(b.estimate(0), FIXED_BYTES);
         assert_eq!(b.estimate(10), FIXED_BYTES + 10 * b.per_chunk);
@@ -319,5 +365,34 @@ mod tests {
             .message(),
             None
         );
+        // A chunk set isn't shrunk: over the budget, it says so.
+        let set = Fitted {
+            requested: 0,
+            radius: 0,
+            estimate: 5_000_000_000,
+            ..f
+        };
+        assert!(set.over() && !set.lowered());
+        assert_eq!(
+            set.message().unwrap(),
+            "Needs ≈ 5.0 GB, over the 4.0 GB memory budget."
+        );
+    }
+
+    #[test]
+    fn far_terrain_around_a_set_leaves_its_chunks_out() {
+        let b = Budget {
+            bytes: 0,
+            per_chunk: 0,
+            per_far_column: 1,
+        };
+        // A saved chunk in every ring; the set holds the centre and one chunk 3 away.
+        let rings = vec![1u64; 41];
+        let set = aktis_world::ChunkSet::from_runs([[0, 0, 0], [3, 2, 2]]);
+        assert_eq!(
+            b.far_around(&rings, &set, (0, 0), 40),
+            far_columns(&rings, -1, 40) - 2 * 256
+        );
+        assert_eq!(b.far_around(&rings, &set, (0, 0), 0), 0);
     }
 }

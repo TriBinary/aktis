@@ -23,4 +23,11 @@ bytemuck.workspace = true
 thiserror.workspace = true
 log.workspace = true
 image.workspace = true
+exr.workspace = true
+png.workspace = true
+serde.workspace = true
 pollster.workspace = true
+
+[dev-dependencies]
+# Head tests encode a profile's `textures` property.
+base64.workspace = true

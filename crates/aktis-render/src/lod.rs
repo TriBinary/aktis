@@ -3,15 +3,15 @@
 //! boxes for the preview.
 
 use aktis_assets::{BakedQuad, MISSING_LAYER, ResourceLocation, TextureArray};
-use aktis_world::{AIR, BlockId, BlockStates};
+use aktis_world::{AIR, BiomeId, BlockId, BlockStates};
 
-use crate::mesh::MeshAssets;
 use crate::mesh::assets::Entry;
+use crate::mesh::{MeshAssets, TintKind};
 
 mod mesh;
 pub use mesh::{
-    FarMesh, FarTile, FarVertex, SURFACE_FLAG, TILE_BLOCKS, TILE_CHUNKS, WALL_BOTTOM, WATER_ALPHA,
-    Y_BIAS, mesh_far, surface,
+    ChunkMask, FarMesh, FarTile, FarVertex, SURFACE_FLAG, Span, Spans, TILE_BLOCKS, TILE_CHUNKS,
+    WALL_BOTTOM, WATER_ALPHA, Y_BIAS, mesh_far, spans, surface,
 };
 
 /// Linear RGB colour of a far column's block.
@@ -24,17 +24,30 @@ pub type LinearRgb = [f32; 3];
 /// | A model with up-facing quads | Mean of the topmost up-facing quads' textures (first weighted choice of each part), coverage-weighted (alpha), in linear space, × the tint on tinted quads |
 /// | No up-facing quad, waterlogged (seagrass, kelp…) | The water colour |
 /// | No up-facing quad otherwise (torches, walls of a sign…) | The same mean over all its quads |
-/// | Water, lava (no model geometry) | Mean of the still texture × the fluid's tint (water: plains blue) |
+/// | Water, lava (no model geometry) | Mean of the still texture × the fluid's tint (water: the biome's, plains blue in [`Self::color`]) |
 /// | `snowy=true` (grass block, podzol, mycelium under a snow layer, which doesn't stop motion so the heightmap skips it) | The snow texture's mean, else [`LodPalette::SNOW`] |
 /// | No model, no usable texture, or air | [`LodPalette::GREY`] |
 ///
 /// Means use the texture array's full-size layers (the whole texture, not the quad's UV
 /// rectangle) and skip the missing-texture layer.
+///
+/// Biomes (M10 task 4): the tinted share of each colour is kept apart, so
+/// [`Self::color_in`] gives a state's colour in any biome of the grid's table, with the
+/// biome's colours from the mesh assets ([`MeshAssets::biomes`]). Far columns aren't
+/// blended; swamp grass is the mean of its two greens.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LodPalette {
     colors: Vec<LinearRgb>,
     /// States holding water (water, waterlogged blocks): drawn as a translucent surface.
     water: Vec<bool>,
+    /// Per state: untinted share, tinted share before the tint, and the tint's kind.
+    split: Vec<(LinearRgb, LinearRgb, TintKind)>,
+    /// Per biome: linear grass, foliage, dry foliage and water tints, and the sRGB water
+    /// tint. Empty without biome colours.
+    biomes: Vec<([LinearRgb; 4], [u8; 3])>,
+    /// Per state: light level 0–15 (M22 task 6), as the detail mesh's glow: the state's
+    /// level, lava's 15, or a model element's `light_emission`, whichever is brightest.
+    light: Vec<u8>,
 }
 
 impl LodPalette {
@@ -60,6 +73,7 @@ impl LodPalette {
                 && let Some(c) = palette.colors.get_mut(usize::from(id))
             {
                 *c = snow;
+                palette.split[usize::from(id)] = (snow, [0.0; 3], TintKind::Fixed([255; 3]));
             }
         }
         palette
@@ -69,14 +83,19 @@ impl LodPalette {
     pub fn build(assets: &MeshAssets) -> Self {
         let textures = assets.textures();
         let mut means = LayerMeans::new(textures);
-        let colors = (0..assets.state_count())
+        let grey = (Self::GREY, [0.0; 3], TintKind::Fixed([255; 3]));
+        let split: Vec<(LinearRgb, LinearRgb, TintKind)> = (0..assets.state_count())
             .map(|id| {
                 let id = id as BlockId;
                 if id == AIR {
-                    return Self::GREY;
+                    return grey;
                 }
-                color_of(assets, assets.entry(id), &mut means).unwrap_or(Self::GREY)
+                color_of(assets, assets.entry(id), &mut means).unwrap_or(grey)
             })
+            .collect();
+        let colors = split
+            .iter()
+            .map(|&(u, t, kind)| combine(u, t, kind.plains().map(srgb_to_linear)))
             .collect();
         let water = (0..assets.state_count())
             .map(|id| {
@@ -86,12 +105,99 @@ impl LodPalette {
                     .is_some_and(|f| f.kind == crate::mesh::fluid::FluidKind::Water)
             })
             .collect();
-        Self { colors, water }
+        let light = (0..assets.state_count())
+            .map(|id| {
+                let e = assets.entry(id as BlockId);
+                let lava = e
+                    .fluid
+                    .is_some_and(|f| f.kind == crate::mesh::fluid::FluidKind::Lava);
+                let model = e
+                    .parts
+                    .iter()
+                    .flat_map(|p| &p.baked)
+                    .flat_map(|m| &m.quads)
+                    .map(|q| q.light_emission)
+                    .max()
+                    .unwrap_or(0);
+                e.light.max(model).max(if lava { 15 } else { 0 })
+            })
+            .collect();
+        let biomes = assets.biomes().map_or_else(Vec::new, |b| {
+            (0..b.biome_count())
+                .map(|i| {
+                    let t = b.tints(i as BiomeId);
+                    let lin = |c: [u8; 3]| c.map(srgb_to_linear);
+                    let grass = match t.modifier {
+                        aktis_assets::GrassModifier::Swamp => {
+                            let (a, c) = (lin([0x4C, 0x76, 0x3C]), lin([0x6A, 0x70, 0x39]));
+                            [0, 1, 2].map(|k| (a[k] + c[k]) / 2.0)
+                        }
+                        _ => lin(t.grass_at(0, 0)),
+                    };
+                    (
+                        [grass, lin(t.foliage), lin(t.dry_foliage), lin(t.water)],
+                        t.water,
+                    )
+                })
+                .collect()
+        });
+        Self {
+            colors,
+            water,
+            split,
+            biomes,
+            light,
+        }
     }
 
     /// A palette from colours and water flags per state id (generated worlds, tests).
     pub fn from_colors(colors: Vec<LinearRgb>, water: Vec<bool>) -> Self {
-        Self { colors, water }
+        Self {
+            colors,
+            water,
+            split: Vec::new(),
+            biomes: Vec::new(),
+            light: Vec::new(),
+        }
+    }
+
+    /// Sets each state's light level (generated worlds, tests; [`Self::build`] reads them
+    /// from the assets).
+    pub fn with_light(mut self, light: Vec<u8>) -> Self {
+        self.light = light;
+        self
+    }
+
+    /// The light level 0–15 of state `id` (0 for ids it doesn't know).
+    pub fn light(&self, id: BlockId) -> u8 {
+        self.light.get(usize::from(id)).copied().unwrap_or(0)
+    }
+
+    /// The colour of block state `id` in biome `biome` (M10): its tinted share takes the
+    /// biome's colour. Without biome colours, or for an unknown state or biome, it's
+    /// [`Self::color`].
+    pub fn color_in(&self, id: BlockId, biome: BiomeId) -> LinearRgb {
+        let (Some(&(u, t, kind)), Some((tints, _))) = (
+            self.split.get(usize::from(id)),
+            self.biomes.get(usize::from(biome)),
+        ) else {
+            return self.color(id);
+        };
+        let tint = match kind {
+            TintKind::Grass => tints[0],
+            TintKind::Foliage => tints[1],
+            TintKind::DryFoliage => tints[2],
+            TintKind::Water => tints[3],
+            TintKind::Fixed(_) => return self.color(id),
+        };
+        combine(u, t, tint)
+    }
+
+    /// The sRGB water tint of biome `biome` (plains water without biome colours).
+    pub fn water_tint(&self, biome: BiomeId) -> [u8; 3] {
+        self.biomes
+            .get(usize::from(biome))
+            .map_or(crate::mesh::WATER, |b| b.1)
     }
 
     /// The colour of block state `id` ([`Self::GREY`] for ids it doesn't know).
@@ -126,10 +232,9 @@ struct Sum {
 }
 
 impl Sum {
-    fn add(&mut self, other: Sum, tint: Option<[u8; 3]>) {
-        let t = tint.map_or([1.0; 3], |t| t.map(|c| f64::from(srgb_to_linear(c))));
+    fn add(&mut self, other: Sum) {
         for (i, c) in self.rgb.iter_mut().enumerate() {
-            *c += other.rgb[i] * t[i];
+            *c += other.rgb[i];
         }
         self.alpha += other.alpha;
     }
@@ -185,7 +290,18 @@ impl<'a> LayerMeans<'a> {
     }
 }
 
-fn color_of(assets: &MeshAssets, entry: &Entry, means: &mut LayerMeans<'_>) -> Option<LinearRgb> {
+/// `untinted + tinted × tint`, per channel.
+fn combine(untinted: LinearRgb, tinted: LinearRgb, tint: LinearRgb) -> LinearRgb {
+    [0, 1, 2].map(|k| untinted[k] + tinted[k] * tint[k])
+}
+
+/// A state's colour split into its untinted share, its tinted share before the tint, and
+/// the tint's kind (`None` without a usable model or texture).
+fn color_of(
+    assets: &MeshAssets,
+    entry: &Entry,
+    means: &mut LayerMeans<'_>,
+) -> Option<(LinearRgb, LinearRgb, TintKind)> {
     let quads: Vec<&BakedQuad> = entry
         .parts
         .iter()
@@ -194,13 +310,15 @@ fn color_of(assets: &MeshAssets, entry: &Entry, means: &mut LayerMeans<'_>) -> O
         .collect();
     let fluid = |means: &mut LayerMeans<'_>| {
         let kind = entry.fluid?.kind;
-        let layer = u32::from(assets.fluid_layer(kind));
+        let layer = u32::from(assets.fluid_layers(kind)[0]);
         if layer == u32::from(u16::MAX) || layer == MISSING_LAYER {
             return None;
         }
-        let mut s = Sum::default();
-        s.add(means.layer(layer), Some(kind.tint()));
-        s.mean()
+        let mean = means.layer(layer).mean()?;
+        Some(match kind {
+            crate::mesh::fluid::FluidKind::Water => ([0.0; 3], mean, TintKind::Water),
+            crate::mesh::fluid::FluidKind::Lava => (mean, [0.0; 3], TintKind::Fixed([255; 3])),
+        })
     };
     let up: Vec<&BakedQuad> = quads.iter().copied().filter(|q| q.normal.y > 0.5).collect();
     let chosen: Vec<&BakedQuad> = if up.is_empty() {
@@ -217,13 +335,21 @@ fn color_of(assets: &MeshAssets, entry: &Entry, means: &mut LayerMeans<'_>) -> O
     if chosen.is_empty() {
         return fluid(means);
     }
-    let mut sum = Sum::default();
+    let (mut plain, mut tinted) = (Sum::default(), Sum::default());
     for q in chosen {
         if let Some(s) = means.quad(q) {
-            sum.add(s, q.tint_index.map(|_| entry.tint));
+            match q.tint_index {
+                Some(_) => tinted.add(s),
+                None => plain.add(s),
+            }
         }
     }
-    sum.mean().or_else(|| fluid(means))
+    let alpha = plain.alpha + tinted.alpha;
+    if alpha <= 0.0 {
+        return fluid(means);
+    }
+    let share = |s: &Sum| s.rgb.map(|c| (c / alpha) as f32);
+    Some((share(&plain), share(&tinted), entry.tint_kind))
 }
 
 /// sRGB 8-bit → linear (exact formula).
@@ -291,7 +417,11 @@ mod tests {
     }
 
     fn pack() -> Pack {
-        let root = std::env::temp_dir().join(format!("aktis-lod-palette-{}", std::process::id()));
+        // A folder per call: tests run in parallel and each drop removes its folder.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("aktis-lod-palette-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let p = Pack(root);
         p.write("pack.mcmeta", r#"{"pack":{"description":""}}"#);
@@ -438,6 +568,52 @@ mod tests {
         assert_eq!(palette.color(AIR), LodPalette::GREY);
         assert_eq!(palette.color(9999), LodPalette::GREY);
         assert!((LodPalette::GREY[0] - grey).abs() < 1e-6);
+    }
+
+    #[test]
+    fn colours_take_each_columns_biome() {
+        use aktis_assets::{BiomeColors, BiomeInfo};
+        let p = pack();
+        let mut stack = AssetStack::new();
+        stack.push(AssetSource::ResourcePack(p.0.clone())).unwrap();
+        let mut states = BlockStates::default();
+        let grass = states
+            .intern(BlockState::new("minecraft:grass_block"))
+            .unwrap();
+        let water = states.intern(BlockState::new("minecraft:water")).unwrap();
+        let red = states.intern(BlockState::new("minecraft:red_top")).unwrap();
+        let mut biomes = aktis_world::Biomes::default();
+        let a = biomes.intern("minecraft:a");
+        let mut colors = BiomeColors::default();
+        colors.insert(
+            "minecraft:a",
+            BiomeInfo {
+                grass: Some([255, 0, 0]),
+                water: [0, 0, 255],
+                ..BiomeInfo::PLAINS
+            },
+        );
+        let mut assets = MeshAssets::build(&stack, &states);
+        // Without biome colours every biome looks like plains.
+        let plain = LodPalette::build_for(&assets, &states);
+        assert_eq!(plain.color_in(grass, a), plain.color(grass));
+        assert_eq!(plain.water_tint(a), crate::mesh::WATER);
+        assets.set_biomes(Some(crate::mesh::BiomeTinting::new(&colors, &biomes, 2)));
+        let palette = LodPalette::build_for(&assets, &states);
+        // The white tinted top takes the biome's grass; untinted blocks don't change.
+        assert!(near(palette.color_in(grass, a), [1.0, 0.0, 0.0]));
+        assert!(near(
+            palette.color_in(grass, aktis_world::PLAINS),
+            palette.color(grass)
+        ));
+        assert!(near(
+            palette.color(grass),
+            crate::mesh::GRASS.map(srgb_to_linear)
+        ));
+        assert_eq!(palette.color_in(red, a), palette.color(red));
+        // Water: the still texture (white) × the biome's water colour.
+        assert!(near(palette.color_in(water, a), [0.0, 0.0, 1.0]));
+        assert_eq!(palette.water_tint(a), [0, 0, 255]);
     }
 
     #[test]

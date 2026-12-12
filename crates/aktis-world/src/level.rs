@@ -20,7 +20,14 @@ pub struct LevelInfo {
     pub spawn: Option<glam::IVec3>,
     /// Dimension of the spawn (26.x `spawn.dimension`; older saves: overworld).
     pub spawn_dimension: Option<String>,
+    /// Region format (`version`): [`ANVIL`] since 1.2, [`MC_REGION`] before (not read).
+    pub format_version: Option<i32>,
 }
+
+/// `version` of saves in the Anvil format (`.mca` region files, 1.2 and later).
+pub const ANVIL: i32 = 19133;
+/// `version` of McRegion saves (`.mcr` region files, before 1.2), which Aktis doesn't read.
+pub const MC_REGION: i32 = 19132;
 
 impl LevelInfo {
     /// Reads and decodes `level.dat`.
@@ -62,6 +69,7 @@ impl LevelInfo {
             version_name: d.version.and_then(|v| v.name),
             spawn,
             spawn_dimension,
+            format_version: d.format_version,
         }
     }
 }
@@ -78,6 +86,8 @@ struct RawData {
     level_name: Option<String>,
     #[serde(rename = "DataVersion")]
     data_version: Option<i32>,
+    #[serde(rename = "version")]
+    format_version: Option<i32>,
     #[serde(rename = "Version")]
     version: Option<RawVersion>,
     spawn: Option<RawSpawn>,

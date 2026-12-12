@@ -104,6 +104,30 @@ pub fn clock(timeline: &Timeline, playhead: f64) -> FrameClock {
     FrameClock::animation(timeline.frame_at(playhead), timeline.fps)
 }
 
+/// Motion blur snapshots (M11 task 8) for `frame`: the camera at
+/// [`aktis_render::SHUTTER_SAMPLES`] evenly spaced times while the shutter is open,
+/// `shutter_angle / 360` of a frame centred on the frame's time; empty when the angle is 0.
+/// The engine ignores them when the camera doesn't move.
+pub fn shutter(
+    timeline: &Timeline,
+    base: &aktis_scene::Scene,
+    frame: u32,
+    shutter_angle: u32,
+) -> Vec<aktis_scene::Camera> {
+    if shutter_angle == 0 {
+        return Vec::new();
+    }
+    let open = f64::from(shutter_angle.min(360)) / 360.0 / f64::from(timeline.fps.max(1));
+    let centre = timeline.frame_time(frame);
+    let n = aktis_render::SHUTTER_SAMPLES;
+    (0..n)
+        .map(|i| {
+            let t = centre + (i as f64 / (n - 1) as f64 - 0.5) * open;
+            timeline.scene_at(base, t).camera
+        })
+        .collect()
+}
+
 /// The camera path for the preview overlay: one point per frame from the first position
 /// key to the last, a dot per key, the key at the playhead highlighted. `None` when the
 /// position track isn't on or has no keys.

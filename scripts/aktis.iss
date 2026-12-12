@@ -4,7 +4,8 @@
 ;        /DOutputBaseFilename=<name> scripts\aktis.iss
 ;
 ; <folder with aktis.exe> is the packaged release folder: the binary, the OIDN DLLs
-; (scripts/bundle-oidn.sh), README, CHANGELOG and the licences.
+; (scripts/bundle-oidn.sh), ffmpeg.exe (scripts/build-ffmpeg.sh), dxcompiler.dll (ADR 0055),
+; README, CHANGELOG, the licences, licenses/fonts/, licenses/ffmpeg/ and licenses/dxc/.
 
 #ifndef AppVersion
   #error Pass /DAppVersion=<version>
@@ -40,6 +41,8 @@ OutputBaseFilename={#OutputBaseFilename}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+; The installer's own icon; aktis.exe carries the same one as a resource (build.rs).
+SetupIconFile={#SourcePath}\..\crates\aktis-app\assets\icon\aktis.ico
 UninstallDisplayIcon={app}\aktis.exe
 UninstallDisplayName=Aktis
 

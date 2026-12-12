@@ -1,14 +1,14 @@
 //! Built-in uniforms of one frame, and the per-draw matrices.
 
-use aktis_scene::{Camera, Scene};
+use aktis_scene::{Camera, MIN_ORTHO_HEIGHT, Projection, Scene};
 use aktis_world::Light;
 use glam::{IVec2, IVec3, Mat3, Mat4, Vec3, Vec4};
 
 use super::{Uniforms, Value};
 
 /// Vanilla biome ids, alphabetical (the registry's order); `BIOME_<NAME>` constants in
-/// custom uniform expressions and the `biome` uniform use these. Aktis doesn't read biomes
-/// yet: `biome` is always plains (M1's fixed tints are plains too).
+/// custom uniform expressions and the `biome` uniform use these; the `biome` uniform is the
+/// biome at the camera ([`CameraBiome`], M10).
 pub const BIOMES: &[&str] = &[
     "badlands",
     "bamboo_jungle",
@@ -120,6 +120,48 @@ pub struct FrameInputs<'a> {
     /// packs that hide far terrain within `far` (it overlaps the game's loaded chunks) never
     /// hide far terrain that is really there. `None` keeps `render_distance`.
     pub far_uniform: Option<f32>,
+    /// The biome at the camera (M10): `biome`, `temperature`, `rainfall`,
+    /// `biome_precipitation`. `None` = plains.
+    pub biome: Option<CameraBiome>,
+}
+
+/// The biome at the camera, for the biome uniforms (M10).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraBiome {
+    /// Index into [`BIOMES`], −1 for a biome not in vanilla's list.
+    pub id: i32,
+    /// `temperature`.
+    pub temperature: f32,
+    /// `downfall` (`rainfall`).
+    pub rainfall: f32,
+    /// `biome_precipitation`: 0 none, 1 rain, 2 snow (temperature below 0.15).
+    pub precipitation: i32,
+}
+
+impl CameraBiome {
+    /// From a biome name (`minecraft:plains`) and its climate.
+    pub fn new(name: &str, temperature: f32, rainfall: f32, has_precipitation: bool) -> Self {
+        let id = name
+            .strip_prefix("minecraft:")
+            .and_then(|n| BIOMES.iter().position(|b| *b == n))
+            .map_or(-1, |i| i as i32);
+        let precipitation = match (has_precipitation, temperature < 0.15) {
+            (false, _) => 0,
+            (true, false) => 1,
+            (true, true) => 2,
+        };
+        Self {
+            id,
+            temperature,
+            rainfall,
+            precipitation,
+        }
+    }
+
+    /// Plains.
+    pub fn plains() -> Self {
+        Self::new("minecraft:plains", 0.8, 0.4, true)
+    }
 }
 
 /// `dhNearPlane`: the near plane of Distant Horizons' projection, in blocks. Far terrain never
@@ -193,13 +235,40 @@ pub const FRAME_TIME_WRAP: f32 = 3600.0;
 fn camera_matrices(cam: &Camera, aspect: f32, far: f32) -> (Mat4, Mat4) {
     let (forward, _, up) = cam.basis();
     let view = glam::camera::rh::view::look_to_mat4(Vec3::ZERO, forward, up);
-    let proj = glam::camera::rh::proj::opengl::perspective(
-        cam.fov_y.to_radians(),
-        aspect,
-        NEAR,
-        far * 4.0,
-    );
-    (view, proj)
+    (view, gl_projection(cam, aspect, NEAR, far * 4.0))
+}
+
+/// GL projection of `cam` from `near` to `far` blocks, lens shift included. Orthographic
+/// (M11) runs from the camera's plane instead of `near`, as in the preview and the path
+/// tracer; the wide projections draw as perspective (`camera::raster_fov_y`).
+fn gl_projection(cam: &Camera, aspect: f32, near: f32, far: f32) -> Mat4 {
+    let base = match cam.projection {
+        Projection::Orthographic => {
+            let half = cam.ortho_height.max(MIN_ORTHO_HEIGHT) * 0.5;
+            glam::camera::rh::proj::opengl::orthographic(
+                -half * aspect,
+                half * aspect,
+                -half,
+                half,
+                0.0,
+                far,
+            )
+        }
+        // Wide projections (path tracer only) draw as the preview's perspective stand-in.
+        _ => glam::camera::rh::proj::opengl::perspective(
+            aktis_render::camera::raster_fov_y(cam).to_radians(),
+            aspect,
+            near,
+            far,
+        ),
+    };
+    lens_shift(cam, aspect) * base
+}
+
+/// The camera's lens shift as a clip-space shear (M11; identity without a shift), shared
+/// with the preview and the path tracer.
+fn lens_shift(cam: &Camera, aspect: f32) -> Mat4 {
+    aktis_render::camera::shift_matrix(glam::Vec2::new(cam.shift_x, cam.shift_y), aspect)
 }
 
 /// The built-in uniforms of a frame.
@@ -228,6 +297,17 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     u.set("previousCameraPosition", Value::Vec3(prev));
     u.set("cameraPositionInt", Value::IVec3(pos.floor().as_ivec3()));
     u.set("cameraPositionFract", Value::Vec3(pos - pos.floor()));
+    // The clip box (M18 task 3), camera-relative like the patcher's clip position (in f64
+    // so far-out worlds stay exact); zero when off.
+    let (clip_min, clip_max) = match input.scene.clip.space() {
+        Some((lo, hi)) => {
+            let rel = |v: Vec3| (v.as_dvec3() - pos.as_dvec3()).as_vec3();
+            (rel(lo).extend(1.0), rel(hi).extend(0.0))
+        }
+        None => (glam::Vec4::ZERO, glam::Vec4::ZERO),
+    };
+    u.set(crate::compile::CLIP_MIN, Value::Vec4(clip_min));
+    u.set(crate::compile::CLIP_MAX, Value::Vec4(clip_max));
     u.set(
         "previousCameraPositionInt",
         Value::IVec3(prev.floor().as_ivec3()),
@@ -249,9 +329,7 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     // Distant Horizons (M8 task 8): the far terrain's own projection, same field of view.
     let far_distance = input.far_distance.max(0.0);
     let dh_far = dh_far_plane(far_distance);
-    let dh_proj = |c: &Camera| {
-        glam::camera::rh::proj::opengl::perspective(c.fov_y.to_radians(), aspect, DH_NEAR, dh_far)
-    };
+    let dh_proj = |c: &Camera| gl_projection(c, aspect, DH_NEAR, dh_far);
     u.set("dhNearPlane", Value::Float(DH_NEAR));
     u.set("dhFarPlane", Value::Float(dh_far));
     u.set("dhRenderDistance", Value::Int(far_distance.round() as i32));
@@ -265,7 +343,7 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     // Sun, moon, time.
     let sun = &input.scene.sun;
     let sun_dir = sun.direction();
-    let angle = sun_angle(sun_dir, sun.altitude);
+    let angle = sun_angle(sun_dir, sun.position().1);
     let day = angle < 0.5;
     let to_view = |d: Vec3| (view * Vec4::from((d * 100.0, 0.0))).truncate();
     u.set("sunAngle", Value::Float(angle));
@@ -283,7 +361,7 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
         Value::Int(((angle * 24000.0).round() as i32).rem_euclid(24000)),
     );
     u.set("worldDay", Value::Int(0));
-    u.set("moonPhase", Value::Int(0));
+    u.set("moonPhase", Value::Int(i32::from(input.scene.moon_phase())));
 
     // Shadow camera (as Iris, re-implemented): 100 blocks towards the light from a centre
     // near the player, looking back along the light, an ortho box of ±shadowDistance. The
@@ -304,6 +382,10 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     u.set("shadowProjection", mat(shadow_proj));
     u.set("shadowProjectionInverse", mat(shadow_proj.inverse()));
 
+    // Chunks never fade in (Iris's `mc_chunkFade`, M24 task 2): every chunk is drawn in
+    // full.
+    u.set("mc_chunkFade", Value::Float(1.0));
+
     // Frame and time.
     u.set(
         "frameCounter",
@@ -322,9 +404,12 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
     u.set("eyeBrightness", Value::IVec2(eye));
     u.set("eyeBrightnessSmooth", Value::IVec2(eye));
     u.set("isEyeInWater", Value::Int(i32::from(input.eye_in_water)));
+    // Weather (M19 task 5c): `wetness` follows the rain at once (a still image has no
+    // build-up); no thunder.
+    let rain = input.scene.weather.rain();
+    u.set("rainStrength", Value::Float(rain));
+    u.set("wetness", Value::Float(rain));
     for zero in [
-        "rainStrength",
-        "wetness",
         "thunderStrength",
         "nightVision",
         "blindness",
@@ -369,17 +454,17 @@ pub fn frame(input: &FrameInputs<'_>) -> Uniforms {
         )),
     );
     u.set("terrainIconSize", Value::Int(16));
-    let plains = BIOMES.iter().position(|b| *b == "plains").expect("plains") as i32;
-    u.set("biome", Value::Int(plains));
+    let biome = input.biome.unwrap_or_else(CameraBiome::plains);
+    u.set("biome", Value::Int(biome.id));
     u.set("biome_category", Value::Int(0));
-    u.set("biome_precipitation", Value::Int(1));
-    u.set("temperature", Value::Float(0.8));
-    u.set("rainfall", Value::Float(0.4));
+    u.set("biome_precipitation", Value::Int(biome.precipitation));
+    u.set("temperature", Value::Float(biome.temperature));
+    u.set("rainfall", Value::Float(biome.rainfall));
     // Sky and fog colours: the game's plains daytime sky, scaled by daylight.
     let daylight = (angle * std::f32::consts::TAU).sin().clamp(0.0, 1.0);
-    let sky = Vec3::new(0.47, 0.65, 1.0) * (0.1 + 0.9 * daylight);
+    let sky = rain_sky(Vec3::new(0.47, 0.65, 1.0) * (0.1 + 0.9 * daylight), rain);
     u.set("skyColor", Value::Vec3(sky));
-    let fog = fog_color(angle, input.render_distance, sky);
+    let fog = rain_fog(fog_color(angle, input.render_distance, sky), rain);
     u.set("fogColor", Value::Vec3(fog));
     u.set("fogStart", Value::Float(far * 0.9));
     u.set("fogEnd", Value::Float(far));
@@ -493,10 +578,36 @@ pub fn fog_color(sun_angle: f32, render_distance: f32, sky: Vec3) -> Vec3 {
     fog + (sky - fog) * towards_sky
 }
 
+/// The game's rainy sky (re-implemented): the sky colour moved 75 % of the way, at full
+/// rain, towards its own grey (luma × 0.6). `rain`: `rainStrength`.
+pub fn rain_sky(sky: Vec3, rain: f32) -> Vec3 {
+    let grey = Vec3::splat(sky.dot(Vec3::new(0.3, 0.59, 0.11)) * 0.6);
+    sky.lerp(grey, rain * 0.75)
+}
+
+/// The game's rainy fog (re-implemented): red and green darkened by half, blue by 40 %, at
+/// full rain. `rain`: `rainStrength`.
+pub fn rain_fog(fog: Vec3, rain: f32) -> Vec3 {
+    fog * Vec3::new(1.0 - rain * 0.5, 1.0 - rain * 0.5, 1.0 - rain * 0.4)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use glam::Vec4Swizzles;
+
+    #[test]
+    fn rain_darkens_the_sky_and_fog() {
+        let sky = Vec3::new(0.47, 0.65, 1.0);
+        assert_eq!(rain_sky(sky, 0.0), sky);
+        let grey = 0.6 * (0.47 * 0.3 + 0.65 * 0.59 + 0.11);
+        let wet = rain_sky(sky, 1.0);
+        assert!(close(wet, sky * 0.25 + Vec3::splat(grey) * 0.75), "{wet}");
+        assert!(wet.max_element() < sky.max_element(), "darker");
+        let fog = Vec3::ONE;
+        assert_eq!(rain_fog(fog, 0.0), fog);
+        assert!(close(rain_fog(fog, 1.0), Vec3::new(0.5, 0.5, 0.6)));
+    }
 
     fn close(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-4
@@ -613,6 +724,7 @@ mod tests {
             shadow_interval: 2.0,
             far_distance: 0.0,
             far_uniform: None,
+            biome: None,
         }
     }
 
@@ -621,6 +733,35 @@ mod tests {
             Some(Value::Mat4(m)) => *m,
             other => panic!("{name}: {other:?}"),
         }
+    }
+
+    #[test]
+    fn biome_uniforms_follow_the_camera_biome() {
+        let scene = Scene::default();
+        let int = |u: &Uniforms, n: &str| match u.get(n) {
+            Some(Value::Int(i)) => *i,
+            other => panic!("{n}: {other:?}"),
+        };
+        let float = |u: &Uniforms, n: &str| match u.get(n) {
+            Some(Value::Float(f)) => *f,
+            other => panic!("{n}: {other:?}"),
+        };
+        let plains = frame(&inputs(&scene));
+        let plains_id = BIOMES.iter().position(|b| *b == "plains").unwrap() as i32;
+        assert_eq!(int(&plains, "biome"), plains_id);
+        assert_eq!(float(&plains, "temperature"), 0.8);
+        let mut i = inputs(&scene);
+        i.biome = Some(CameraBiome::new("minecraft:snowy_plains", 0.0, 0.5, true));
+        let snowy = frame(&i);
+        let snowy_id = BIOMES.iter().position(|b| *b == "snowy_plains").unwrap() as i32;
+        assert_eq!(int(&snowy, "biome"), snowy_id);
+        assert_eq!(int(&snowy, "biome_precipitation"), 2);
+        assert_eq!(float(&snowy, "rainfall"), 0.5);
+        assert_eq!(
+            CameraBiome::new("minecraft:desert", 2.0, 0.0, false).precipitation,
+            0
+        );
+        assert_eq!(CameraBiome::new("mod:glade", 0.7, 0.8, true).id, -1);
     }
 
     #[test]
@@ -710,6 +851,62 @@ mod tests {
     }
 
     #[test]
+    fn lens_shift_matches_the_shared_camera() {
+        let mut scene = Scene::default();
+        scene.camera.position = Vec3::new(10.5, 70.0, 20.0);
+        scene.camera.yaw = 40.0;
+        scene.camera.shift_x = 0.2;
+        scene.camera.shift_y = 0.4;
+        let input = inputs(&scene);
+        let u = frame(&input);
+        let rig = aktis_render::camera::CameraRig::new(&scene.camera, IVec3::ZERO, (1280, 720));
+        let pvm = m4(&u, "gbufferProjection") * m4(&u, "gbufferModelView");
+        for p in [Vec3::new(30.0, 75.0, 40.0), Vec3::new(5.0, 60.0, 50.0)] {
+            let clip = pvm * (p - scene.camera.position).extend(1.0);
+            let ndc = clip.xy() / clip.w;
+            let px = glam::Vec2::new((ndc.x + 1.0) * 640.0, (1.0 - ndc.y) * 360.0);
+            let want = rig.project(p).expect("in front");
+            assert!(px.abs_diff_eq(want, 0.05), "{px} vs {want}");
+        }
+        // The far terrain's projection shifts the same way.
+        let dh = m4(&u, "dhProjection") * m4(&u, "gbufferModelView");
+        let clip = dh * (Vec3::new(30.0, 75.0, 40.0) - scene.camera.position).extend(1.0);
+        let gb = pvm * (Vec3::new(30.0, 75.0, 40.0) - scene.camera.position).extend(1.0);
+        assert!((clip.xy() / clip.w).abs_diff_eq(gb.xy() / gb.w, 1e-4));
+    }
+
+    #[test]
+    fn orthographic_matches_the_shared_camera() {
+        let mut scene = Scene::default();
+        scene.camera.position = Vec3::new(10.5, 70.0, 20.0);
+        scene.camera.projection = Projection::Orthographic;
+        scene.camera.ortho_height = 24.0;
+        scene.camera.yaw = 45.0;
+        scene.camera.pitch = 35.26;
+        scene.camera.shift_y = 0.1;
+        let u = frame(&inputs(&scene));
+        let rig = aktis_render::camera::CameraRig::new(&scene.camera, IVec3::ZERO, (1280, 720));
+        let pvm = m4(&u, "gbufferProjection") * m4(&u, "gbufferModelView");
+        let ahead = scene.camera.position + rig.forward * 50.0;
+        for p in [
+            ahead + Vec3::new(3.0, 4.0, -2.0),
+            ahead + Vec3::new(-6.0, -5.0, 1.0),
+        ] {
+            let clip = pvm * (p - scene.camera.position).extend(1.0);
+            assert!((clip.w - 1.0).abs() < 1e-6, "parallel");
+            let px = glam::Vec2::new((clip.x + 1.0) * 640.0, (1.0 - clip.y) * 360.0);
+            let want = rig.project(p).expect("in front");
+            assert!(px.abs_diff_eq(want, 0.05), "{px} vs {want}");
+        }
+        // Depth −1 on the camera's plane; the far terrain's projection draws the same image.
+        let proj = m4(&u, "gbufferProjection");
+        assert!(((proj * Vec4::new(0.0, 0.0, 0.0, 1.0)).z + 1.0).abs() < 1e-5);
+        let dh = m4(&u, "dhProjection") * Vec4::new(-5.0, 0.0, -300.0, 1.0);
+        let gb = proj * Vec4::new(-5.0, 0.0, -300.0, 1.0);
+        assert!(dh.xy().abs_diff_eq(gb.xy(), 1e-5));
+    }
+
+    #[test]
     fn camera_matrices_follow_gl_conventions() {
         let mut scene = Scene::default();
         scene.camera.position = Vec3::new(10.5, 70.0, 20.0);
@@ -777,6 +974,13 @@ mod tests {
         assert!((u.float("shadowAngle").unwrap() - 0.125).abs() < 1e-6);
         // At night the shadow light is the moon (opposite the sun).
         assert_eq!(u.get("shadowLightPosition"), u.get("moonPosition"));
+        // The moon phase follows the scene (M12 task 10).
+        assert_eq!(u.get("moonPhase"), Some(&Value::Int(0)));
+        scene.night.phase = 5;
+        assert_eq!(
+            frame(&inputs(&scene)).get("moonPhase"),
+            Some(&Value::Int(5))
+        );
     }
 
     #[test]

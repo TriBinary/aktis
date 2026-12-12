@@ -10,7 +10,9 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use crate::WorldError;
+use std::collections::BTreeMap;
+
+use crate::{ChunkSet, WorldError};
 
 /// `rings[d]` = chunks saved at Chebyshev distance `d` (in chunks) from `center`, for `d` in
 /// `0..=radius`. A missing region file has no chunks; an unreadable or short header counts
@@ -44,6 +46,32 @@ pub(crate) fn chunk_rings(
         }
     }
     Ok(rings)
+}
+
+/// How many chunks of `set` are saved (non-zero header locations).
+pub(crate) fn saved_in(region_dir: &Path, set: &ChunkSet) -> Result<u64, WorldError> {
+    let mut by_region: BTreeMap<(i32, i32), Vec<(i32, i32)>> = BTreeMap::new();
+    for (x, z) in set.iter() {
+        by_region
+            .entry((x.div_euclid(32), z.div_euclid(32)))
+            .or_default()
+            .push((x, z));
+    }
+    let mut n = 0;
+    for ((rx, rz), chunks) in by_region {
+        let path = region_dir.join(format!("r.{rx}.{rz}.mca"));
+        let Some(header) = read_header(&path)? else {
+            continue;
+        };
+        let locs = header.as_chunks::<4>().0;
+        n += chunks
+            .iter()
+            .filter(|(x, z)| {
+                locs[(z.rem_euclid(32) * 32 + x.rem_euclid(32)) as usize] != [0, 0, 0, 0]
+            })
+            .count() as u64;
+    }
+    Ok(n)
 }
 
 /// The 4 KiB location table, `None` for a missing or unreadable file.
@@ -109,6 +137,9 @@ mod tests {
         // Off-centre: from (40, 0) the chunk at 40 is the centre, (3, 0) is 37 away.
         let far = chunk_rings(&dir, (40, 0), 37).unwrap();
         assert_eq!((far[0], far[37], far.iter().sum::<u64>()), (1, 1, 2));
+        // A chunk set counts its saved chunks: (0, 0), (1, 1), (-1, 0) of these 6.
+        let set = ChunkSet::from_runs([[0, -1, 2], [1, 1, 1], [-1, 0, 0]]);
+        assert_eq!(saved_in(&dir, &set).unwrap(), 3);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

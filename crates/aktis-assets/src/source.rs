@@ -1,4 +1,5 @@
-//! Asset sources (client jar, resource packs) and the priority stack that reads from them.
+//! Asset sources (client jar, mod jars, resource packs) and the priority stack that reads
+//! from them.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fs::File;
@@ -16,13 +17,16 @@ pub enum AssetSource {
     ClientJar(PathBuf),
     /// A resource pack, either a `.zip` file or an unpacked directory.
     ResourcePack(PathBuf),
+    /// A mod jar of the instance (M18 task 6): its `assets/` and `data/` are read like a
+    /// pack's, but it needs no `pack.mcmeta` and never gives a [`PackWarning`].
+    Mod(PathBuf),
 }
 
 impl AssetSource {
     /// Path of the jar, zip or folder.
     pub fn path(&self) -> &Path {
         match self {
-            Self::ClientJar(p) | Self::ResourcePack(p) => p,
+            Self::ClientJar(p) | Self::ResourcePack(p) | Self::Mod(p) => p,
         }
     }
 }
@@ -34,6 +38,19 @@ pub struct PackMeta {
     pub description: String,
     /// Formats the pack declares support for; `None` if it states none we understand.
     pub formats: Option<FormatRange>,
+    /// Every usable `overlays.entries` entry, in listed order (M18 task 8). Entries without a
+    /// readable range or with a bad folder name are left out (logged).
+    pub overlays: Vec<Overlay>,
+}
+
+/// A pack overlay: a sub-folder laid over the pack's own files when the game's format is in
+/// its range. Later overlays win over earlier ones.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Overlay {
+    /// The folder, relative to the pack root (`[-_a-zA-Z0-9.]` characters).
+    pub directory: String,
+    /// The formats it applies to.
+    pub formats: FormatRange,
 }
 
 impl PackMeta {
@@ -113,6 +130,8 @@ struct OpenSource {
     source: AssetSource,
     reader: Reader,
     meta: Option<PackMeta>,
+    /// Overlay folders that apply, each ending in `/`, **highest priority first**.
+    overlays: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -151,11 +170,35 @@ impl OpenSource {
             source,
             reader,
             meta: None,
+            overlays: Vec::new(),
         };
-        if matches!(open.source, AssetSource::ResourcePack(_)) {
-            open.meta = open.read_pack_meta();
+        match open.source {
+            AssetSource::ResourcePack(_) => open.meta = open.read_pack_meta(),
+            AssetSource::Mod(_) => open.log_nested_jars(),
+            AssetSource::ClientJar(_) => {}
         }
         Ok(open)
+    }
+
+    /// Mod loaders bundle other jars inside a mod (Fabric `META-INF/jars/`, Forge
+    /// `META-INF/jarjar/`), mostly libraries. They aren't opened; this only says how many.
+    fn log_nested_jars(&self) {
+        let Reader::Zip { names, .. } = &self.reader else {
+            return;
+        };
+        let nested = names
+            .iter()
+            .filter(|n| {
+                (n.starts_with("META-INF/jars/") || n.starts_with("META-INF/jarjar/"))
+                    && n.ends_with(".jar")
+            })
+            .count();
+        if nested > 0 {
+            log::info!(
+                "{}: {nested} bundled jars not read",
+                self.source.path().display()
+            );
+        }
     }
 
     fn read_pack_meta(&self) -> Option<PackMeta> {
@@ -174,6 +217,7 @@ impl OpenSource {
             Ok(v) => Some(PackMeta {
                 description: flatten_text(&v["pack"]["description"]),
                 formats: FormatRange::from_mcmeta(&v),
+                overlays: self.overlay_entries(&v),
             }),
             Err(e) => {
                 log::warn!("{}: invalid pack.mcmeta: {e}", self.source.path().display());
@@ -182,15 +226,102 @@ impl OpenSource {
         }
     }
 
+    /// The usable entries of `overlays.entries`, in listed order.
+    fn overlay_entries(&self, mcmeta: &serde_json::Value) -> Vec<Overlay> {
+        let Some(entries) = mcmeta["overlays"]["entries"].as_array() else {
+            return Vec::new();
+        };
+        let pack = self.source.path().display();
+        entries
+            .iter()
+            .filter_map(|entry| {
+                let directory = entry["directory"].as_str().unwrap_or_default();
+                if !overlay_dir_ok(directory) {
+                    log::warn!("{pack}: overlay {directory:?} skipped: bad folder name");
+                    return None;
+                }
+                let Some(formats) = FormatRange::from_overlay(entry) else {
+                    log::warn!("{pack}: overlay {directory:?} skipped: no format range");
+                    return None;
+                };
+                Some(Overlay {
+                    directory: directory.to_owned(),
+                    formats,
+                })
+            })
+            .collect()
+    }
+
+    /// Picks the overlays that apply to the game's format `game` (none if it's unknown).
+    fn choose_overlays(&mut self, game: Option<PackFormat>) {
+        let (Some(meta), Some(game)) = (&self.meta, game) else {
+            return;
+        };
+        self.overlays = meta
+            .overlays
+            .iter()
+            .filter(|o| o.formats.compatibility(game) == Compatibility::Compatible)
+            .rev()
+            .map(|o| format!("{}/", o.directory))
+            .collect();
+        if !self.overlays.is_empty() {
+            let names: Vec<&str> = self
+                .overlays
+                .iter()
+                .rev()
+                .map(|o| o.trim_end_matches('/'))
+                .collect();
+            log::info!(
+                "{}: overlays {}",
+                self.source.path().display(),
+                names.join(", ")
+            );
+        }
+    }
+
     fn contains(&self, path: &str) -> bool {
+        self.overlays
+            .iter()
+            .any(|o| self.contains_base(&format!("{o}{path}")))
+            || self.contains_base(path)
+    }
+
+    /// Reads a file, from the top overlay that has it or else the pack's own files;
+    /// `Ok(None)` if this source doesn't have it.
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>, AssetError> {
+        for o in &self.overlays {
+            if let Some(bytes) = self.read_base(&format!("{o}{path}"))? {
+                return Ok(Some(bytes));
+            }
+        }
+        self.read_base(path)
+    }
+
+    /// Adds every file under `prefix` (a folder path ending in `/`) to `out`, overlays'
+    /// files under their pack-root paths.
+    fn list(&self, prefix: &str, out: &mut BTreeSet<String>) -> Result<(), AssetError> {
+        for o in &self.overlays {
+            let mut found = BTreeSet::new();
+            self.list_base(&format!("{o}{prefix}"), &mut found)?;
+            out.extend(
+                found
+                    .iter()
+                    .filter_map(|p| p.strip_prefix(o.as_str()))
+                    .map(str::to_owned),
+            );
+        }
+        self.list_base(prefix, out)
+    }
+
+    fn contains_base(&self, path: &str) -> bool {
         match &self.reader {
             Reader::Zip { names, .. } => names.contains(path),
             Reader::Dir(root) => dir_file(root, path).is_some_and(|p| p.is_file()),
         }
     }
 
-    /// Reads a file; `Ok(None)` if this source doesn't have it.
-    fn read(&self, path: &str) -> Result<Option<Vec<u8>>, AssetError> {
+    /// Reads a file at `path` from the source root, overlays aside.
+    fn read_base(&self, path: &str) -> Result<Option<Vec<u8>>, AssetError> {
         match &self.reader {
             Reader::Zip { archive, names } => {
                 if !names.contains(path) {
@@ -213,8 +344,8 @@ impl OpenSource {
         }
     }
 
-    /// Adds every file under `prefix` (a folder path ending in `/`) to `out`.
-    fn list(&self, prefix: &str, out: &mut BTreeSet<String>) -> Result<(), AssetError> {
+    /// Adds every file under `prefix` in the source root to `out`, overlays aside.
+    fn list_base(&self, prefix: &str, out: &mut BTreeSet<String>) -> Result<(), AssetError> {
         match &self.reader {
             Reader::Zip { names, .. } => {
                 out.extend(names.iter().filter(|n| n.starts_with(prefix)).cloned());
@@ -250,9 +381,14 @@ impl AssetStack {
     /// Opens `source` and pushes it on top of the stack (it wins over everything below it).
     ///
     /// Opening a zip reads its file index; a folder is only checked on lookup. For resource
-    /// packs, `pack.mcmeta` is read if present (a missing or invalid one is only logged).
+    /// packs, `pack.mcmeta` is read if present (a missing or invalid one is only logged), and
+    /// its overlays whose range includes the format of a client jar already in the stack are
+    /// laid over its files, later ones on top.
     pub fn push(&mut self, source: AssetSource) -> Result<(), AssetError> {
-        let open = OpenSource::open(source)?;
+        let mut open = OpenSource::open(source)?;
+        if matches!(open.source, AssetSource::ResourcePack(_)) {
+            open.choose_overlays(self.game_pack_format());
+        }
         log::debug!("asset source opened: {}", open.source.path().display());
         self.sources.push(open);
         Ok(())
@@ -264,8 +400,24 @@ impl AssetStack {
     /// one without a readable `pack.mcmeta` or declaring other formats than the jar's is used
     /// anyway; each of these gives a [`PackWarning`] (also logged).
     pub fn open(jar: &Path, packs: &[PathBuf]) -> Result<(Self, Vec<PackWarning>), AssetError> {
+        Self::open_with_mods(jar, &[], packs)
+    }
+
+    /// [`Self::open`] with the instance's mod jars between the client jar and the packs
+    /// (M18 task 6), in the order given (later wins). A mod jar that can't be opened is left
+    /// out with a log line; mods give no [`PackWarning`]s.
+    pub fn open_with_mods(
+        jar: &Path,
+        mods: &[PathBuf],
+        packs: &[PathBuf],
+    ) -> Result<(Self, Vec<PackWarning>), AssetError> {
         let mut stack = Self::new();
         stack.push(AssetSource::ClientJar(jar.to_path_buf()))?;
+        for path in mods {
+            if let Err(e) = stack.push(AssetSource::Mod(path.clone())) {
+                log::warn!("mod {} left out: {e}", path.display());
+            }
+        }
         let game = stack.game_pack_format();
         let mut warnings = Vec::new();
         for path in packs {
@@ -343,6 +495,27 @@ impl AssetStack {
         Err(AssetError::FileNotFound(path.to_owned()))
     }
 
+    /// Reads the file at `path` from every source that has it, **lowest priority first**:
+    /// for files that add up across sources, like block tags.
+    pub fn read_each(&self, path: &str) -> Result<Vec<Vec<u8>>, AssetError> {
+        if !valid_path(path) {
+            return Err(AssetError::InvalidPath(path.to_owned()));
+        }
+        let mut out = Vec::new();
+        for source in &self.sources {
+            out.extend(source.read(path)?);
+        }
+        Ok(out)
+    }
+
+    /// The mod jars in the stack, lowest priority first.
+    pub fn mods(&self) -> impl Iterator<Item = &Path> {
+        self.sources.iter().filter_map(|s| match &s.source {
+            AssetSource::Mod(p) => Some(p.as_path()),
+            _ => None,
+        })
+    }
+
     /// Reads an asset by location, e.g. kind `blockstates` + extension `json`.
     /// A missing file becomes [`AssetError::NotFound`] with the location.
     pub fn read_asset(
@@ -383,6 +556,15 @@ impl AssetStack {
             .map(|(ns, _)| ns.to_owned())
             .collect())
     }
+}
+
+/// An overlay folder name as the game accepts it: one path part of `[-_a-zA-Z0-9.]`.
+fn overlay_dir_ok(dir: &str) -> bool {
+    valid_path(dir)
+        && !dir.contains('/')
+        && dir
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
 /// Rejects empty, absolute, backslash and `.`/`..` paths so a lookup can never leave a folder
@@ -715,6 +897,60 @@ mod tests {
     }
 
     #[test]
+    fn mods_sit_between_the_jar_and_the_packs() {
+        let t = TempDir::new("mods");
+        let jar = t.zip(
+            "client.jar",
+            &[
+                (STONE, b"jar-stone"),
+                (DIRT, b"jar-dirt"),
+                ("data/x.json", b"jar"),
+            ],
+        );
+        // Mods carry no pack.mcmeta; one bundles a library jar.
+        let a = t.zip(
+            "a.jar",
+            &[
+                (STONE, b"a-stone"),
+                (DIRT, b"a-dirt"),
+                ("data/x.json", b"a"),
+                ("META-INF/jars/lib.jar", b""),
+            ],
+        );
+        let b = t.zip("b.jar", &[(DIRT, b"b-dirt"), ("data/x.json", b"b")]);
+        let pack = t.zip(
+            "pack.zip",
+            &[
+                ("pack.mcmeta", br#"{"pack":{"description":"P"}}"#),
+                (STONE, b"pack-stone"),
+            ],
+        );
+        let mods = [a.clone(), t.0.join("broken.jar"), b.clone()];
+        let (s, warnings) = AssetStack::open_with_mods(&jar, &mods, &[pack]).unwrap();
+
+        assert!(
+            warnings.is_empty(),
+            "mods give no pack warnings: {warnings:?}"
+        );
+        assert_eq!(s.read(STONE).unwrap(), b"pack-stone", "packs win over mods");
+        assert_eq!(
+            s.read(DIRT).unwrap(),
+            b"b-dirt",
+            "later mods win, over the jar"
+        );
+        assert_eq!(s.mods().collect::<Vec<_>>(), [a.as_path(), b.as_path()]);
+        assert_eq!(s.by_priority().count(), 4, "the broken jar is left out");
+        assert_eq!(s.pack_meta(&AssetSource::Mod(a)), None);
+        assert_eq!(
+            s.read_each("data/x.json").unwrap(),
+            [b"jar".to_vec(), b"a".to_vec(), b"b".to_vec()],
+            "lowest first"
+        );
+        assert!(s.read_each("data/none.json").unwrap().is_empty());
+        assert!(s.read_each("../x").is_err());
+    }
+
+    #[test]
     fn read_meta_without_a_stack() {
         let t = TempDir::new("readmeta");
         let pack = t.zip(
@@ -745,6 +981,76 @@ mod tests {
         let (s, warnings) = AssetStack::open(&jar, &[pack]).unwrap();
         assert_eq!(s.game_pack_format(), None);
         assert!(warnings.is_empty());
+    }
+
+    /// `pack.mcmeta` with five overlay entries: `ov_old` (old `formats` syntax, 34–80, not
+    /// for 97.1), `ov_a` (1.21.9+ syntax, 97), `ov_b` (`min_inclusive` 95–99), a bad folder
+    /// name and one without a range.
+    const OVERLAY_META: &[u8] = br#"{"pack":{"description":"Ov","min_format":90,"max_format":97},
+        "overlays":{"entries":[
+            {"directory":"ov_old","formats":[34,80]},
+            {"directory":"ov_a","min_format":[97,0],"max_format":97},
+            {"directory":"ov_b","formats":{"min_inclusive":95,"max_inclusive":99}},
+            {"directory":"../up","formats":97},
+            {"directory":"ov_none"}]}}"#;
+
+    const OVERLAY_FILES: &[(&str, &[u8])] = &[
+        ("pack.mcmeta", OVERLAY_META),
+        (STONE, b"base-stone"),
+        ("ov_a/assets/minecraft/blockstates/stone.json", b"a-stone"),
+        ("ov_a/assets/minecraft/blockstates/dirt.json", b"a-dirt"),
+        ("ov_a/assets/minecraft/blockstates/new.json", b"a-new"),
+        ("ov_b/assets/minecraft/blockstates/stone.json", b"b-stone"),
+        ("ov_old/assets/minecraft/blockstates/dirt.json", b"old-dirt"),
+        ("ov_old/assets/minecraft/blockstates/old.json", b"old-old"),
+    ];
+
+    #[test]
+    fn overlays_for_the_games_format_lie_over_the_pack() {
+        let t = TempDir::new("overlay");
+        let version = br#"{"id":"26.3","pack_version":{"resource_major":97,"resource_minor":1}}"#;
+        let jar = t.zip(
+            "client.jar",
+            &[
+                ("version.json", version),
+                (STONE, b"jar-stone"),
+                (DIRT, b"jar-dirt"),
+            ],
+        );
+        let zipped = t.zip("ov.zip", OVERLAY_FILES);
+        for (name, data) in OVERLAY_FILES {
+            t.file(&format!("ov/{name}"), data);
+        }
+        for pack in [zipped, t.0.join("ov")] {
+            let (s, warnings) = AssetStack::open(&jar, std::slice::from_ref(&pack)).unwrap();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            let meta = s
+                .pack_meta(&AssetSource::ResourcePack(pack.clone()))
+                .unwrap();
+            let dirs: Vec<&str> = meta.overlays.iter().map(|o| o.directory.as_str()).collect();
+            assert_eq!(dirs, ["ov_old", "ov_a", "ov_b"]);
+            assert_eq!(meta.overlays[0].formats.to_string(), "34–80");
+
+            // ov_b is listed after ov_a and wins; ov_a still covers dirt; ov_old is off.
+            assert_eq!(s.read(STONE).unwrap(), b"b-stone");
+            assert_eq!(s.read(DIRT).unwrap(), b"a-dirt");
+            assert_eq!(
+                s.read_each(STONE).unwrap(),
+                [b"jar-stone".to_vec(), b"b-stone".to_vec()]
+            );
+            let new = "assets/minecraft/blockstates/new.json";
+            let old = "assets/minecraft/blockstates/old.json";
+            assert!(s.contains(new) && !s.contains(old));
+            let listed = s.list("assets/minecraft/blockstates").unwrap();
+            let want: BTreeSet<String> = [STONE, DIRT, new].map(str::to_owned).into();
+            assert_eq!(listed, want);
+        }
+
+        // Without the game's format no overlay applies.
+        let bare = t.zip("bare.jar", &[(STONE, b"jar-stone")]);
+        let (s, _) = AssetStack::open(&bare, &[t.0.join("ov")]).unwrap();
+        assert_eq!(s.read(STONE).unwrap(), b"base-stone");
+        assert!(!s.contains("assets/minecraft/blockstates/new.json"));
     }
 
     #[test]

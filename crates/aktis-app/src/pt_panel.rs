@@ -2,9 +2,12 @@
 //! materials, progress and Pause / Continue / Restart, plus the saved form of the settings and a clock that
 //! measures render time.
 
+use crate::strings::{fill, tr};
+use crate::theme;
 use std::time::Duration;
 
-use aktis_pt::{PathTracerSettings, PtView};
+use aktis_pt::passes::Show;
+use aktis_pt::{LightMode, PathTracerSettings, PtView, SunMode};
 use aktis_render::Progress;
 use serde::{Deserialize, Serialize};
 
@@ -25,14 +28,127 @@ enum SavedView {
     NormalAov,
 }
 
+/// [`LightMode`] as saved: `none`, `one`, `block`, `all`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedLightMode {
+    /// [`LightMode::None`].
+    None,
+    /// [`LightMode::One`].
+    #[default]
+    One,
+    /// [`LightMode::OneBlock`].
+    Block,
+    /// [`LightMode::All`].
+    All,
+}
+
+/// [`SunMode`] as saved: `fast`, `importance`, `high`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedSunMode {
+    /// [`SunMode::Fast`].
+    #[default]
+    Fast,
+    /// [`SunMode::Importance`].
+    Importance,
+    /// [`SunMode::HighQuality`].
+    High,
+}
+
+/// The path tracer's light and sun sampling (M14 tasks 5–6) and render passes (M15 task 3),
+/// as saved in the project's `[engine]` (and between runs) and as a job renders with.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Lighting {
+    /// How glowing blocks are sampled.
+    pub lights: SavedLightMode,
+    /// Light-grid cell size in blocks.
+    pub light_cell: u32,
+    /// How the sun and moon are sampled.
+    pub sun: SavedSunMode,
+    /// Transmissivity cap of tinted glass.
+    pub tint_cap: f32,
+    /// Render passes and light groups ([`PathTracerSettings::passes`]).
+    pub passes: bool,
+    /// Adaptive sampling ([`PathTracerSettings::adaptive`], M15 task 7).
+    pub adaptive: bool,
+    /// Its noise threshold ([`PathTracerSettings::noise`]).
+    pub noise: f32,
+}
+
+impl Default for Lighting {
+    fn default() -> Self {
+        Self::of(&PathTracerSettings::default())
+    }
+}
+
+impl Lighting {
+    /// The lighting part of `s`.
+    pub fn of(s: &PathTracerSettings) -> Self {
+        Self {
+            lights: match s.light_mode {
+                LightMode::None => SavedLightMode::None,
+                LightMode::One => SavedLightMode::One,
+                LightMode::OneBlock => SavedLightMode::Block,
+                LightMode::All => SavedLightMode::All,
+            },
+            light_cell: s.light_cell,
+            sun: match s.sun_mode {
+                SunMode::Fast => SavedSunMode::Fast,
+                SunMode::Importance => SavedSunMode::Importance,
+                SunMode::HighQuality => SavedSunMode::High,
+            },
+            tint_cap: s.transmissivity_cap,
+            passes: s.passes,
+            adaptive: s.adaptive,
+            noise: s.noise,
+        }
+    }
+
+    /// Sets the lighting part of `s`, with out-of-range values clamped.
+    pub fn apply(&self, s: &mut PathTracerSettings) {
+        s.light_mode = match self.lights {
+            SavedLightMode::None => LightMode::None,
+            SavedLightMode::One => LightMode::One,
+            SavedLightMode::Block => LightMode::OneBlock,
+            SavedLightMode::All => LightMode::All,
+        };
+        s.light_cell = self.light_cell.clamp(
+            *aktis_pt::LIGHT_CELL_RANGE.start(),
+            *aktis_pt::LIGHT_CELL_RANGE.end(),
+        );
+        s.sun_mode = match self.sun {
+            SavedSunMode::Fast => SunMode::Fast,
+            SavedSunMode::Importance => SunMode::Importance,
+            SavedSunMode::High => SunMode::HighQuality,
+        };
+        s.transmissivity_cap = if self.tint_cap.is_finite() {
+            self.tint_cap.clamp(1.0, aktis_pt::MAX_TRANSMISSIVITY_CAP)
+        } else {
+            1.0
+        };
+        s.passes = self.passes;
+        s.adaptive = self.adaptive;
+        let noise = &aktis_pt::adaptive::NOISE_RANGE;
+        s.noise = if self.noise.is_finite() {
+            self.noise.clamp(*noise.start(), *noise.end())
+        } else {
+            aktis_pt::adaptive::DEFAULT_NOISE
+        };
+    }
+}
+
 /// Path-tracer settings as kept between runs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SavedPtSettings {
     view: SavedView,
     target_spp: u32,
     max_bounces: u32,
     pbr: bool,
+    #[serde(flatten)]
+    lighting: Lighting,
 }
 
 impl Default for SavedPtSettings {
@@ -56,12 +172,13 @@ impl SavedPtSettings {
             target_spp: s.target_spp,
             max_bounces: s.max_bounces,
             pbr: s.pbr,
+            lighting: Lighting::of(s),
         }
     }
 
     /// Engine settings, with out-of-range values (hand-edited or old files) clamped.
     pub fn to_settings(&self) -> PathTracerSettings {
-        PathTracerSettings {
+        let mut s = PathTracerSettings {
             view: match self.view {
                 SavedView::Path => PtView::Path,
                 SavedView::Albedo => PtView::Albedo,
@@ -73,9 +190,10 @@ impl SavedPtSettings {
             target_spp: self.target_spp.clamp(SPP_RANGE.0, SPP_RANGE.1),
             max_bounces: self.max_bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1),
             pbr: self.pbr,
-            // Not a user setting: always sample glowing blocks as lights.
             ..PathTracerSettings::default()
-        }
+        };
+        self.lighting.apply(&mut s);
+        s
     }
 }
 
@@ -112,16 +230,35 @@ impl ProgressClock {
     }
 }
 
-/// Progress text, e.g. "37 / 256 spp · 4.2 s · 113 ms/spp".
+/// Progress text, e.g. "37 / 256 spp · 4.2 s · 113 ms/spp" (with adaptive sampling
+/// "· 62 % done" after the samples).
 pub fn progress_text(progress: Progress, clock: &ProgressClock) -> String {
-    let mut s = format!("{} / {} spp", progress.samples, progress.target);
+    let mut s = fill(
+        tr().spp,
+        &[("samples", &progress.samples), ("target", &progress.target)],
+    );
+    if let Some(c) = progress.converged {
+        s += &format!(" · {}", done_text(c));
+    }
     if progress.samples > 0 {
         s += &format!(" · {:.1} s", clock.elapsed().as_secs_f32());
         if let Some(per) = clock.per_sample() {
-            s += &format!(" · {:.0} ms/spp", per.as_secs_f64() * 1000.0);
+            s += &fill(
+                tr().sp_ms_spp,
+                &[("ms", &format!("{:.0}", per.as_secs_f64() * 1000.0))],
+            );
         }
     }
     s
+}
+
+/// Adaptive sampling's share of pixels done: "62 % done" (rounded down, so 100 % means
+/// all).
+pub fn done_text(c: aktis_render::Converged) -> String {
+    let percent = (u64::from(c.done) * 100)
+        .checked_div(u64::from(c.pixels))
+        .unwrap_or(100);
+    fill(tr().done_2, &[("percent", &percent)])
 }
 
 /// What the panel asks the app to do after this frame.
@@ -137,24 +274,32 @@ pub struct PanelAction {
 /// Label of a view in the UI.
 pub fn view_label(view: PtView) -> &'static str {
     match view {
-        PtView::Path => "Path traced",
-        PtView::Albedo => "Albedo (debug)",
-        PtView::NormalMap => "Normal map (debug)",
-        PtView::SpecularMap => "Specular map (debug)",
-        PtView::AlbedoAov => "Albedo AOV (denoiser)",
-        PtView::NormalAov => "Normal AOV (denoiser)",
+        PtView::Path => tr().path_traced,
+        PtView::Albedo => tr().albedo_debug,
+        PtView::NormalMap => tr().normal_map_debug,
+        PtView::SpecularMap => tr().specular_map_debug,
+        PtView::AlbedoAov => tr().albedo_aov_denoiser,
+        PtView::NormalAov => tr().normal_aov_denoiser,
+    }
+}
+
+/// The label of a [`Show`] choice (M21 task 10).
+pub fn show_label(show: Show) -> &'static str {
+    match show {
+        Show::Image => tr().image,
+        Show::Sun => tr().sun,
+        Show::Sky => tr().sky,
+        Show::Block => tr().block_light,
+        Show::Emission => tr().emission,
     }
 }
 
 /// Hover text of the PBR checkbox: what it does, or why it is disabled.
 pub fn pbr_hover_text(has_maps: bool) -> &'static str {
     if has_maps {
-        "Use the packs' LabPBR maps in the path-traced view: normal maps, specular \
-         reflections, metals and emission. Off renders the vanilla way (diffuse only). \
-         Switching starts over; no reload needed."
+        tr().labpbr_normals_reflections_metals_and_emission
     } else {
-        "The loaded packs have no LabPBR maps (`_n` / `_s` textures), so there is nothing \
-         to switch."
+        tr().no_labpbr_maps_in_the_loaded
     }
 }
 
@@ -171,82 +316,93 @@ pub fn ui(
     let mut action = PanelAction::default();
     let before = settings.clone();
 
-    egui::ComboBox::from_label("View")
-        .selected_text(view_label(settings.view))
-        .show_ui(ui, |ui| {
-            for v in [
-                PtView::Path,
-                PtView::Albedo,
-                PtView::NormalMap,
-                PtView::SpecularMap,
-                PtView::AlbedoAov,
-                PtView::NormalAov,
-            ] {
-                ui.selectable_value(&mut settings.view, v, view_label(v));
-            }
-        })
-        .response
-        .on_hover_text(
-            "Normal map and Specular map show the LabPBR texels of the first surface as \
-             stored (normal x, y, AO / smoothness, F0 or metal, porosity or SSS); surfaces \
-             without maps show the defaults. Albedo AOV and Normal AOV show what the \
-             denoiser gets: the first surface's colour and its normal (x, y, z as RGB).",
-        );
+    theme::row(ui, tr().view_2, |ui| {
+        egui::ComboBox::from_id_salt("pt_view")
+            .selected_text(view_label(settings.view))
+            .show_ui(ui, |ui| {
+                for v in [
+                    PtView::Path,
+                    PtView::Albedo,
+                    PtView::NormalMap,
+                    PtView::SpecularMap,
+                    PtView::AlbedoAov,
+                    PtView::NormalAov,
+                ] {
+                    ui.selectable_value(&mut settings.view, v, view_label(v));
+                }
+            })
+            .response
+            .on_hover_text(tr().maps_and_aovs_show_the_first);
+    });
     let path = settings.view == PtView::Path;
-    ui.add_enabled(
-        settings.view.is_progressive(),
-        egui::Slider::new(&mut settings.target_spp, SPP_RANGE.0..=4096)
-            .logarithmic(true)
-            .clamping(egui::SliderClamping::Never)
-            .text("Samples"),
-    )
-    .on_hover_text("Samples per pixel before the image counts as finished. Raising it continues the current image.");
-    ui.add_enabled(
-        path,
-        egui::Slider::new(&mut settings.max_bounces, BOUNCE_RANGE.0..=16)
-            .clamping(egui::SliderClamping::Never)
-            .text("Bounces"),
-    )
-    .on_hover_text(
-        "Diffuse bounces after the first hit (0 = direct light only). Changing it starts over.",
-    );
+    theme::row(ui, tr().samples, |ui| {
+        ui.add_enabled_ui(settings.view.is_progressive(), |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(&mut settings.target_spp, SPP_RANGE.0..=4096)
+                    .logarithmic(true)
+                    .clamping(egui::SliderClamping::Never),
+            )
+            .on_hover_text(tr().per_pixel)
+        });
+    });
+    theme::row(ui, tr().bounces, |ui| {
+        ui.add_enabled_ui(path, |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(&mut settings.max_bounces, BOUNCE_RANGE.0..=16)
+                    .clamping(egui::SliderClamping::Never),
+            )
+            .on_hover_text("0 = direct light only")
+        });
+    });
     let mut pbr = settings.pbr && has_maps;
-    let response = ui.add_enabled(has_maps, egui::Checkbox::new(&mut pbr, "PBR materials"));
+    let response = theme::row(ui, "", |ui| {
+        ui.add_enabled(has_maps, egui::Checkbox::new(&mut pbr, tr().pbr_materials))
+    })
+    .inner;
     if has_maps {
         response.on_hover_text(pbr_hover_text(true));
         settings.pbr = pbr;
     } else {
         response.on_disabled_hover_text(pbr_hover_text(false));
     }
+    lighting_ui(ui, settings, path);
     settings.target_spp = settings.target_spp.clamp(SPP_RANGE.0, SPP_RANGE.1);
     settings.max_bounces = settings.max_bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1);
 
     if let Some(p) = progress.filter(|_| settings.view.is_progressive()) {
-        let fraction = p.samples as f32 / p.target.max(1) as f32;
+        let fraction = match p.converged {
+            Some(c) => c.fraction().max(p.samples as f32 / p.target.max(1) as f32),
+            None => p.samples as f32 / p.target.max(1) as f32,
+        };
         let mut text = progress_text(p, clock);
         if *paused {
-            text += " · paused";
+            text += tr().sp_paused_2;
         }
-        ui.add(egui::ProgressBar::new(fraction.min(1.0)).text(text));
+        ui.add_space(4.0);
+        ui.add(
+            egui::ProgressBar::new(fraction.min(1.0))
+                .desired_height(4.0)
+                .fill(theme::INK)
+                .corner_radius(0.0),
+        );
+        ui.label(theme::num(text).color(theme::DIM));
         ui.horizontal(|ui| {
-            let label = if *paused { "Resume" } else { "Pause" };
+            let label = if *paused { tr().resume } else { tr().pause };
             if ui
                 .add_enabled(!p.is_done(), egui::Button::new(label))
                 .clicked()
             {
                 *paused = !*paused;
             }
-            if ui
-                .button("Restart")
-                .on_hover_text("Discard the samples and start again")
-                .clicked()
-            {
+            if ui.button(tr().restart).clicked() {
                 action.restart = true;
                 *paused = false;
             }
             if ui
-                .add_enabled(p.is_done(), egui::Button::new("Continue ×2"))
-                .on_hover_text("Double the sample target and keep refining this image")
+                .add_enabled(p.is_done(), egui::Button::new("×2"))
+                .on_hover_text(tr().double_the_samples)
                 .clicked()
             {
                 settings.target_spp = (settings.target_spp.saturating_mul(2)).min(SPP_RANGE.1);
@@ -256,8 +412,94 @@ pub fn ui(
 
     action.invalidate = settings.view != before.view
         || settings.max_bounces != before.max_bounces
-        || settings.pbr != before.pbr;
+        || settings.pbr != before.pbr
+        || Lighting::of(settings) != Lighting::of(&before);
     action
+}
+
+/// Lights, light-grid cell, sun sampling and tint cap (M14 tasks 2, 5, 6), Passes (M15).
+fn lighting_ui(ui: &mut egui::Ui, settings: &mut PathTracerSettings, path: bool) {
+    ui.add_enabled_ui(path, |ui| {
+        theme::row(ui, tr().lights, |ui| {
+            theme::segmented(
+                ui,
+                &mut settings.light_mode,
+                &[
+                    (LightMode::None, tr().none),
+                    (LightMode::One, tr().one),
+                    (LightMode::OneBlock, tr().block),
+                    (LightMode::All, tr().all),
+                ],
+            )
+        });
+        let cells = *aktis_pt::LIGHT_CELL_RANGE.start()..=*aktis_pt::LIGHT_CELL_RANGE.end();
+        theme::row(ui, tr().light_cell, |ui| {
+            ui.add_enabled_ui(settings.light_mode != LightMode::None, |ui| {
+                theme::slider(
+                    ui,
+                    egui::Slider::new(&mut settings.light_cell, cells).suffix(tr().sp_blocks),
+                )
+                .on_hover_text(tr().nearby_lights_are_picked_more_often)
+            });
+        });
+        theme::row(ui, tr().sun, |ui| {
+            theme::segmented(
+                ui,
+                &mut settings.sun_mode,
+                &[
+                    (SunMode::Fast, tr().fast),
+                    (SunMode::Importance, tr().importance),
+                    (SunMode::HighQuality, tr().high),
+                ],
+            )
+        });
+        theme::row(ui, tr().tint_cap, |ui| {
+            theme::slider(
+                ui,
+                egui::Slider::new(
+                    &mut settings.transmissivity_cap,
+                    1.0..=aktis_pt::MAX_TRANSMISSIVITY_CAP,
+                ),
+            )
+            .on_hover_text(tr().light_through_tinted_glass_above_1)
+        });
+        theme::row(ui, tr().passes, |ui| {
+            theme::segmented(
+                ui,
+                &mut settings.passes,
+                &[(true, tr().on), (false, tr().off)],
+            )
+        });
+        if settings.passes {
+            theme::row(ui, tr().show, |ui| {
+                egui::ComboBox::from_id_salt("pt_show")
+                    .selected_text(show_label(settings.show))
+                    .show_ui(ui, |ui| {
+                        for show in Show::ALL {
+                            ui.selectable_value(&mut settings.show, show, show_label(show));
+                        }
+                    })
+            });
+        }
+        theme::row(ui, tr().adaptive, |ui| {
+            theme::segmented(
+                ui,
+                &mut settings.adaptive,
+                &[(true, tr().on), (false, tr().off)],
+            )
+        });
+        if settings.adaptive {
+            theme::row(ui, tr().noise, |ui| {
+                theme::slider(
+                    ui,
+                    egui::Slider::new(&mut settings.noise, aktis_pt::adaptive::NOISE_RANGE)
+                        .logarithmic(true)
+                        .fixed_decimals(3),
+                )
+                .on_hover_text(tr().pixels_stop_at_this_noise_spp)
+            });
+        }
+    });
 }
 
 #[cfg(test)]
@@ -265,7 +507,11 @@ mod tests {
     use super::*;
 
     fn progress(samples: u32) -> Option<Progress> {
-        Some(Progress { samples, target: 8 })
+        Some(Progress {
+            samples,
+            target: 8,
+            converged: None,
+        })
     }
 
     #[test]
@@ -297,9 +543,32 @@ mod tests {
             target_spp: 0,
             max_bounces: 1000,
             pbr: true,
+            lighting: Lighting {
+                light_cell: 1,
+                tint_cap: f32::NAN,
+                adaptive: true,
+                noise: 5.0,
+                ..Lighting::default()
+            },
         };
         let c = wild.to_settings();
         assert_eq!((c.target_spp, c.max_bounces), (1, BOUNCE_RANGE.1));
+        assert_eq!((c.light_cell, c.transmissivity_cap), (2, 1.0));
+        assert!(c.adaptive);
+        assert_eq!(c.noise, *aktis_pt::adaptive::NOISE_RANGE.end());
+        for (light_mode, sun_mode) in LightMode::ALL
+            .into_iter()
+            .zip(SunMode::ALL.into_iter().cycle())
+        {
+            let s = PathTracerSettings {
+                light_mode,
+                sun_mode,
+                light_cell: 12,
+                transmissivity_cap: 2.5,
+                ..PathTracerSettings::default()
+            };
+            assert_eq!(SavedPtSettings::from_settings(&s).to_settings(), s);
+        }
     }
 
     #[test]
@@ -318,8 +587,8 @@ mod tests {
 
     #[test]
     fn pbr_hover_text_explains_a_disabled_checkbox() {
-        assert!(pbr_hover_text(true).contains("no reload"));
-        assert!(pbr_hover_text(false).contains("no LabPBR maps"));
+        assert!(pbr_hover_text(true).contains("LabPBR"));
+        assert!(pbr_hover_text(false).contains("No LabPBR maps"));
     }
 
     #[test]
@@ -352,19 +621,33 @@ mod tests {
         let p = Progress {
             samples: 0,
             target: 256,
+            converged: None,
         };
         assert_eq!(progress_text(p, &c), "0 / 256 spp");
         c.update(
             Some(Progress {
                 samples: 1,
                 target: 256,
+                converged: None,
             }),
             Duration::from_millis(1500),
         );
         let p = Progress {
             samples: 1,
             target: 256,
+            converged: None,
         };
         assert_eq!(progress_text(p, &c), "1 / 256 spp · 1.5 s · 1500 ms/spp");
+        let adaptive = Progress {
+            converged: Some(aktis_render::Converged {
+                done: 199,
+                pixels: 200,
+            }),
+            ..p
+        };
+        assert_eq!(
+            progress_text(adaptive, &c),
+            "1 / 256 spp · 99 % done · 1.5 s · 1500 ms/spp"
+        );
     }
 }

@@ -55,8 +55,9 @@ fn renders_real_world() {
             detail_radius: radius,
             far_radius,
         };
+        let (states, biomes) = grid.tables_mut();
         world
-            .load_far(Dimension::Overworld, &area, grid.states_mut(), |_, _| {})
+            .load_far(Dimension::Overworld, &area, states, biomes, |_, _| {})
             .unwrap()
             .0
     });
@@ -102,6 +103,7 @@ fn renders_real_world() {
                 scene: &scene,
                 resolution: size,
                 clock: aktis_render::FrameClock::STILL,
+                shutter: &[],
             },
         )
         .unwrap();
@@ -115,6 +117,7 @@ fn renders_real_world() {
                     scene: &scene,
                     resolution: size,
                     clock: aktis_render::FrameClock::STILL,
+                    shutter: &[],
                 },
             )
             .unwrap();

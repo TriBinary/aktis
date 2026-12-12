@@ -190,7 +190,13 @@ fn a_handmade_pack_runs_every_stage() {
     let assets = MeshAssets::build(&stack, grid.states());
     let mesh = mesh_world(&grid, &assets);
     let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
-    let pack_mesh = geometry::build(&mesh, &grid, &atlas, &BlockIdMap::default());
+    let pack_mesh = geometry::build(
+        &mesh,
+        &grid,
+        &atlas,
+        &BlockIdMap::default(),
+        &Default::default(),
+    );
 
     let files: BTreeMap<String, Vec<u8>> = PACK
         .iter()
@@ -204,8 +210,11 @@ fn a_handmade_pack_runs_every_stage() {
         [
             "gbuffers_terrain",
             "gbuffers_terrain",
+            // `gbuffers_block` and `gbuffers_block_translucent` fall back to it (M19 task 5).
+            "gbuffers_terrain",
             "deferred",
             "gbuffers_water",
+            "gbuffers_terrain",
             "composite",
             "composite1",
             "final"
@@ -238,6 +247,7 @@ fn a_handmade_pack_runs_every_stage() {
         shadow_interval,
         far_distance: 0.0,
         far_uniform: None,
+        biome: None,
     };
     let u = frame(&inputs(0));
     let m4 = |n: &str| match u.get(n) {
@@ -353,16 +363,18 @@ fn a_handmade_pack_runs_every_stage() {
         "{history:?}"
     );
 
-    // M8 task 2c: the same world streamed section by section, split into one-quad
-    // batches (a vertex buffer and a draw per quad), renders the same image.
+    // M8 task 2c: the same world streamed section by section, in one-quad pages (a chunk
+    // is never split, so each chunk gets a page of its own), renders the same image.
     let mut streamed = ShaderPackRenderer::new(&gpu, &pack).unwrap();
     let mut upload = ShaderPackRenderer::begin_world(&gpu, mesh.origin).with_batch_quads(1);
-    let builder = geometry::SectionBuilder::new(&grid, &atlas, &BlockIdMap::default());
+    let entity_ids = Default::default();
+    let builder = geometry::SectionBuilder::new(&grid, &atlas, &BlockIdMap::default(), &entity_ids);
     for section in &mesh.sections {
         upload.push(&gpu, &builder.section(section, mesh.origin));
     }
     let quads = pack_mesh.vertex_count() as u64 / 4;
-    assert_eq!(upload.uploaded_bytes(), quads * 4 * PackVertex::SIZE);
+    // The world is one chunk: it waits on the CPU until it is complete.
+    assert!(upload.uploaded_bytes() <= quads * 4 * PackVertex::SIZE);
     streamed.finish_world(&gpu, upload, &atlas);
     let mut again = Vec::new();
     for f in 0..3 {
@@ -394,11 +406,11 @@ fn packed_attributes_reach_the_pack_exactly() {
     let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
 
     for vsh in [
-        // Legacy: vec4 mc_Entity (z, w default to 0, 1).
+        // Legacy: vec4 mc_Entity (z, w default to 0, 1); at_midBlock.w = emission (stone 0).
         "#version 120\nattribute vec4 mc_Entity;\nattribute vec4 at_midBlock;\nvarying vec4 ok;\n\
          void main() { gl_Position = ftransform();\n\
            ok = vec4(float(mc_Entity == vec4(30001.0, -1.0, 0.0, 1.0)),\n\
-                     float(at_midBlock.w == -1.0 && abs(at_midBlock.x) == 32.0 && abs(at_midBlock.y) == 32.0),\n\
+                     float(at_midBlock.w == 0.0 && abs(at_midBlock.x) == 32.0 && abs(at_midBlock.y) == 32.0),\n\
                      float(abs(at_midBlock.z) == 32.0), 1.0); }\n",
         // Core: vec2 mc_Entity, vec3 at_midBlock.
         "#version 330 core\nin vec3 vaPosition;\nin vec2 mc_Entity;\nin vec3 at_midBlock;\n\
@@ -424,7 +436,8 @@ fn packed_attributes_reach_the_pack_exactly() {
         let pack = ShaderPack::from_files("packed".into(), files, &Environment::default());
         let mut renderer = ShaderPackRenderer::new(&gpu, &pack).unwrap();
         assert!(renderer.errors().is_empty(), "{:?}", renderer.errors());
-        let pack_mesh = geometry::build(&mesh, &grid, &atlas, &pack.block_ids());
+        let pack_mesh =
+            geometry::build(&mesh, &grid, &atlas, &pack.block_ids(), &pack.entity_ids());
         renderer.upload_world(&gpu, &pack_mesh, &atlas);
 
         let mut scene = Scene::default();
@@ -450,6 +463,7 @@ fn packed_attributes_reach_the_pack_exactly() {
                     shadow_interval: renderer.shadow_interval(),
                     far_distance: 0.0,
                     far_uniform: None,
+                    biome: None,
                 },
             )
             .unwrap();
@@ -525,6 +539,7 @@ fn a_pass_with_more_textures_than_samplers_runs() {
                 shadow_interval: renderer.shadow_interval(),
                 far_distance: 0.0,
                 far_uniform: None,
+                biome: None,
             },
         )
         .unwrap();
@@ -580,6 +595,7 @@ fn modf_and_frexp_helpers_compute_glsl_results() {
                 shadow_interval: renderer.shadow_interval(),
                 far_distance: 0.0,
                 far_uniform: None,
+                biome: None,
             },
         )
         .unwrap();
@@ -690,6 +706,7 @@ blend.composite.colortex7=off
                 shadow_interval: renderer.shadow_interval(),
                 far_distance: 0.0,
                 far_uniform: None,
+                biome: None,
             },
         )
         .unwrap();
@@ -811,6 +828,7 @@ fn distant_horizons_programs_draw_far_terrain() {
         state,
         floor: 75,
         floor_state: aktis_world::AIR,
+        biome: aktis_world::PLAINS,
     };
     let mut chunks = Vec::new();
     for cz in -4..=4 {
@@ -857,11 +875,18 @@ fn distant_horizons_programs_draw_far_terrain() {
         assert_eq!(renderer.has_dh_programs(), distant_horizons);
         renderer.upload_world(
             &gpu,
-            &geometry::build(&mesh, &grid, &atlas, &BlockIdMap::default()),
+            &geometry::build(
+                &mesh,
+                &grid,
+                &atlas,
+                &BlockIdMap::default(),
+                &Default::default(),
+            ),
             &atlas,
         );
         if renderer.has_dh_programs() {
-            renderer.upload_far(&gpu, mesh.origin, &far_mesh, 64.0);
+            let sel = grid.selection();
+            renderer.upload_far(&gpu, mesh.origin, &far_mesh, 64.0, (sel.min, sel.max));
             assert!(renderer.far_gpu_bytes() > 0);
         }
         renderer
@@ -882,6 +907,7 @@ fn distant_horizons_programs_draw_far_terrain() {
                     shadow_interval: renderer.shadow_interval(),
                     far_distance: renderer.far_distance(),
                     far_uniform: None,
+                    biome: None,
                 },
             )
             .unwrap();
@@ -921,5 +947,128 @@ fn distant_horizons_programs_draw_far_terrain() {
     assert!(
         count(&without, [255, 0, 0]) > 0,
         "the detail block, no blue"
+    );
+}
+
+/// A live reload (M22 task 5): rewriting only the changed chunks' ranges renders exactly
+/// what a fresh upload of the new world renders, also when a chunk outgrows its page.
+#[test]
+fn updating_changed_chunks_renders_like_a_fresh_upload() {
+    use aktis_render::mesh::mesh_chunks;
+    use std::collections::HashSet;
+    let Some(gpu) = gpu() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let rp = ResourcePack::new();
+    let mut stack = AssetStack::new();
+    stack.push(AssetSource::ResourcePack(rp.0.clone())).unwrap();
+    let mut grid = BlockGrid::new(Selection::new(
+        IVec3::new(-32, -4, -32),
+        IVec3::new(31, 11, 31),
+    ));
+    let [stone, water, glass] = [
+        BlockState::new("minecraft:stone"),
+        BlockState::new("minecraft:water").with("level", "0"),
+        BlockState::new("minecraft:glass"),
+    ]
+    .map(|s| grid.states_mut().intern(s).unwrap());
+    for x in -32..32 {
+        for z in -32..32 {
+            grid.set(IVec3::new(x, -1, z), stone);
+            if (x * 5 + z) % 9 == 0 {
+                grid.set(IVec3::new(x, 0, z), if x > 0 { glass } else { water });
+            }
+        }
+    }
+    let assets = MeshAssets::build(&stack, grid.states());
+    let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
+    let ids = BlockIdMap::default();
+    let entity_ids = Default::default();
+    let files: BTreeMap<String, Vec<u8>> = PACK
+        .iter()
+        .map(|(p, s)| (p.to_string(), s.as_bytes().to_vec()))
+        .collect();
+    let pack = ShaderPack::from_files("handmade".into(), files, &Environment::default());
+    let upload = |renderer: &mut ShaderPackRenderer,
+                  grid: &BlockGrid,
+                  mesh: &aktis_render::mesh::WorldMesh| {
+        let builder = geometry::SectionBuilder::new(grid, &atlas, &ids, &entity_ids);
+        let mut u = ShaderPackRenderer::begin_world(&gpu, mesh.origin);
+        for s in &mesh.sections {
+            u.push(&gpu, &builder.section(s, mesh.origin));
+        }
+        renderer.finish_world(&gpu, u, &atlas);
+    };
+    let mut kept = mesh_world(&grid, &assets);
+    let mut patched = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+    upload(&mut patched, &grid, &kept);
+
+    // A glass and water wall in chunk (0, 0), more quads than the pages' room.
+    for x in 0..16 {
+        for y in 0..10 {
+            grid.set(IVec3::new(x, y, 6), if y % 2 == 0 { glass } else { water });
+        }
+    }
+    grid.set(IVec3::new(-20, -1, -20), water);
+    let chunks: HashSet<glam::IVec2> = [glam::IVec2::ZERO, glam::IVec2::new(-2, -2)]
+        .iter()
+        .flat_map(|&c| {
+            (-1..=1).flat_map(move |dz| (-1..=1).map(move |dx| c + glam::IVec2::new(dx, dz)))
+        })
+        .collect();
+    kept.replace_chunks(&chunks, mesh_chunks(&grid, &[], &assets, &chunks));
+    let builder = geometry::SectionBuilder::new(&grid, &atlas, &ids, &entity_ids);
+    let changed = chunks
+        .iter()
+        .map(|&c| {
+            let sections = kept
+                .chunk(c)
+                .iter()
+                .map(|s| builder.section(s, kept.origin))
+                .collect();
+            (c, sections)
+        })
+        .collect();
+    patched.update_world(&gpu, changed);
+    let mut fresh = ShaderPackRenderer::new(&gpu, &pack).unwrap();
+    upload(&mut fresh, &grid, &mesh_world(&grid, &assets));
+
+    let mut scene = Scene::default();
+    scene.camera.position = Vec3::new(8.0, 6.0, -10.0);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 25.0;
+    scene.camera.fov_y = 80.0;
+    let render = |r: &mut ShaderPackRenderer| {
+        let mut pixels = Vec::new();
+        for f in 0..3 {
+            let inputs = FrameInputs {
+                scene: &scene,
+                resolution: (W, H),
+                frame_counter: f,
+                frame_time_counter: 0.0,
+                frame_time: 1.0 / 60.0,
+                previous_camera: None,
+                render_distance: 64.0,
+                eye_light: Light::FALLBACK,
+                eye_in_water: false,
+                atlas_size: r.atlas_size(),
+                shadow_distance: r.shadow_distance(),
+                shadow_interval: r.shadow_interval(),
+                far_distance: 0.0,
+                far_uniform: None,
+                biome: None,
+            };
+            r.render(&gpu, &inputs).unwrap();
+            pixels = aktis_render::readback::read_rgba8(&gpu, r.output().unwrap()).unwrap();
+        }
+        pixels
+    };
+    let (a, b) = (render(&mut patched), render(&mut fresh));
+    let off = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+    assert_eq!(off, 0, "{off} bytes differ");
+    assert!(
+        patched.world_gpu_bytes() > fresh.world_gpu_bytes(),
+        "a page was added"
     );
 }

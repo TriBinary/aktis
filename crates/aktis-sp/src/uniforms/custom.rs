@@ -4,7 +4,7 @@
 //!
 //! | Part | Supported |
 //! |---|---|
-//! | Values | Numbers, `true`/`false`, `pi`; scalars and `vec2`–`vec4` (`vec3(1, 2, 3)`), swizzles `.x .y .z .w` / `.r .g .b .a` / `.s .t .p .q` |
+//! | Values | Numbers, `true`/`false`, `pi`; scalars and `vec2`–`vec4` (`vec3(1, 2, 3)`), swizzles `.x .y .z .w` / `.r .g .b .a` / `.s .t .p .q`; numeric indexes `.0`–`.3` (a vector's component, a matrix's column: `m.1.2` = GLSL `m[1][2]`) |
 //! | Names | Earlier custom uniforms and variables, built-in uniforms ([`super::frame`]), `BIOME_<NAME>` (−1 for biomes the version doesn't have) |
 //! | Operators | `! - +` (unary), `* / %`, `+ -`, `< <= > >=`, `== !=`, `&&`, `\|\|`; vectors element-wise, scalars broadcast |
 //! | Functions | `sin cos tan asin acos atan atan2 torad todeg min max clamp abs floor ceil round exp exp2 log log2 sqrt pow frac signum fmod`, `if(c, v, [c2, v2, …], [else])`, `between(x, lo, hi)`, `equals(a, b, eps)`, `in(x, a, b, …)`, `smooth([id,] x, [up, [down]])`, `random()` |
@@ -37,6 +37,9 @@ enum Expr {
     Binary(&'static str, Box<Expr>, Box<Expr>),
     Call(String, Vec<Expr>),
     Swizzle(Box<Expr>, Vec<usize>),
+    /// `.n`: a vector's component n, or a matrix's column n (so `m.1.2` is GLSL's
+    /// `m[1][2]`, as Photon writes it; M24 task 1).
+    Index(Box<Expr>, usize),
 }
 
 #[derive(Debug, Clone)]
@@ -160,6 +163,39 @@ impl Scope<'_> {
             "pi" | "PI" => return Ok(vec![std::f64::consts::PI]),
             _ => {}
         }
+        // `biome_category` and `biome_precipitation` values (M24 task 1: Photon), in
+        // OptiFine's order.
+        if let Some(cat) = name.strip_prefix("CAT_") {
+            const CATEGORIES: &[&str] = &[
+                "NONE",
+                "TAIGA",
+                "EXTREME_HILLS",
+                "JUNGLE",
+                "MESA",
+                "PLAINS",
+                "SAVANNA",
+                "ICY",
+                "THE_END",
+                "BEACH",
+                "FOREST",
+                "OCEAN",
+                "DESERT",
+                "RIVER",
+                "SWAMP",
+                "MUSHROOM",
+                "NETHER",
+                "MOUNTAIN",
+                "UNDERGROUND",
+            ];
+            if let Some(i) = CATEGORIES.iter().position(|c| *c == cat) {
+                return Ok(vec![i as f64]);
+            }
+        }
+        if let Some(ppt) = name.strip_prefix("PPT_")
+            && let Some(i) = ["NONE", "RAIN", "SNOW"].iter().position(|p| *p == ppt)
+        {
+            return Ok(vec![i as f64]);
+        }
         if let Some(biome) = name.strip_prefix("BIOME_") {
             let lower = biome.to_ascii_lowercase();
             // A biome the game version doesn't have (another version's or a mod's) can't
@@ -191,8 +227,21 @@ fn lex(s: &str) -> Result<Vec<Tok>, String> {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
+    // The last token was a name, `)` or an index, so `.0` is an index, not a number.
+    let mut indexable = false;
     while i < b.len() {
         let c = b[i];
+        if c == b'.' && indexable && b.get(i + 1).is_some_and(u8::is_ascii_digit) {
+            let start = i + 1;
+            i = start;
+            while i < b.len() && b[i].is_ascii_digit() {
+                i += 1;
+            }
+            out.push(Tok::Op("."));
+            out.push(Tok::Num(s[start..i].parse().expect("digits")));
+            continue;
+        }
+        indexable = false;
         if c.is_ascii_whitespace() {
             i += 1;
         } else if c.is_ascii_digit() || (c == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit))
@@ -223,9 +272,11 @@ fn lex(s: &str) -> Result<Vec<Tok>, String> {
                 i += 1;
             }
             out.push(Tok::Ident(s[start..i].to_string()));
+            indexable = true;
         } else if let Some(op) = OPS.iter().find(|op| s[i..].starts_with(**op)) {
             out.push(Tok::Op(op));
             i += op.len();
+            indexable = *op == ")";
         } else {
             return Err(format!("unexpected character {:?}", c as char));
         }
@@ -306,6 +357,11 @@ impl Parser<'_> {
         let mut e = self.primary()?;
         while self.op() == Some(".") {
             self.pos += 1;
+            if let Some(Tok::Num(n)) = self.toks.get(self.pos) {
+                self.pos += 1;
+                e = Expr::Index(Box::new(e), *n as usize);
+                continue;
+            }
             let Some(Tok::Ident(sw)) = self.toks.get(self.pos) else {
                 return Err("expected a swizzle after .".into());
             };
@@ -429,6 +485,26 @@ fn eval(e: &Expr, scope: &Scope<'_>) -> Result<Vec<f64>, String> {
                         .ok_or_else(|| format!("swizzle past a {}-component value", v.len()))
                 })
                 .collect::<Result<_, _>>()?
+        }
+        Expr::Index(inner, i) => {
+            // A matrix uniform's column.
+            if let Expr::Name(name) = &**inner
+                && !scope.locals.contains_key(name)
+            {
+                let column = match scope.uniforms.get(name) {
+                    Some(Value::Mat3(m)) => (*i < 3).then(|| m.col(*i).to_array().to_vec()),
+                    Some(Value::Mat4(m)) => (*i < 4).then(|| m.col(*i).to_array().to_vec()),
+                    _ => None,
+                };
+                if let Some(c) = column {
+                    return Ok(c.into_iter().map(f64::from).collect());
+                }
+            }
+            let v = eval(inner, scope)?;
+            vec![
+                *v.get(*i)
+                    .ok_or_else(|| format!("index {i} past a {}-component value", v.len()))?,
+            ]
         }
         Expr::Call(name, args) => call(name, args, scope)?,
     })
@@ -567,6 +643,13 @@ mod tests {
         base.set("frameCounter", Value::Int(13));
         base.set("cameraPosition", Value::Vec3(Vec3::new(1.0, 120.5, -3.0)));
         base.set("biome", Value::Int(40));
+        base.set(
+            "gbufferModelViewInverse",
+            Value::Mat4(glam::Mat4::from_cols_array(&[
+                1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0,
+                16.0,
+            ])),
+        );
         eval(
             &parse(s).unwrap(),
             &Scope {
@@ -589,6 +672,22 @@ mod tests {
         assert_eq!(eval_str("cameraPosition.zx"), [-3.0, 1.0]);
         assert_eq!(eval_str("vec3(1, 2, 3) * 2"), [2.0, 4.0, 6.0]);
         assert_eq!(eval_str("vec2(cameraPosition.x, 4) + vec2(1)"), [2.0, 5.0]);
+    }
+
+    /// M24 task 1: `m.c.r` is column c, row r (Photon's sun direction).
+    #[test]
+    fn numeric_indexes_reach_matrix_elements() {
+        assert_eq!(eval_str("gbufferModelViewInverse.0.0"), [1.0]);
+        assert_eq!(eval_str("gbufferModelViewInverse.1.0"), [5.0]);
+        assert_eq!(eval_str("gbufferModelViewInverse.2.1 * 2"), [20.0]);
+        assert_eq!(
+            eval_str("gbufferModelViewInverse.3"),
+            [13.0, 14.0, 15.0, 16.0]
+        );
+        assert_eq!(eval_str("cameraPosition.1 + vec2(1, 2).1"), [122.5]);
+        assert_eq!(eval_str("(cameraPosition).2"), [-3.0]);
+        assert_eq!(eval_str("2.5 + .5"), [3.0]);
+        assert_eq!(eval_str("CAT_DESERT + PPT_SNOW"), [14.0]);
     }
 
     #[test]

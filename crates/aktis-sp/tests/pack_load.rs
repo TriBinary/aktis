@@ -174,6 +174,50 @@ fn check(pack: &ShaderPack) {
 }
 
 #[test]
+fn option_values_rewrite_sources_and_reread_properties() {
+    let files = FILES
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.as_bytes().to_vec()))
+        .collect();
+    let mut pack = ShaderPack::from_files("test".into(), files, &Environment::default());
+    let values = [
+        ("BLOOM", "true"),
+        ("SHADOW", "false"),
+        ("QUALITY", "3"),
+        ("QUALITY_TYPO", "1"),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+    pack.set_option_values(&values);
+    assert_eq!(pack.option_values().len(), 3, "unknown names dropped");
+    let text = pack.text("lib/settings.glsl").unwrap();
+    assert!(text.contains("//#define SHADOW // Shadows"), "{text}");
+    assert!(text.contains("\n#define BLOOM // Bloom"), "{text}");
+    assert!(text.contains("#define QUALITY 3 // [1 2 3]"), "{text}");
+    assert_eq!(
+        pack.text("lib/common.glsl").unwrap(),
+        FILES[1].1,
+        "files without declarations stay as shipped"
+    );
+    // Enables and properties follow: composite1 needs BLOOM, final needs SHADOW && !BLOOM.
+    let set = pack.programs("minecraft:overworld");
+    assert!(!set.disabled.contains("composite1"));
+    assert!(set.get("final").is_none());
+    assert_eq!(
+        pack.properties().get("shadowEntities"),
+        None,
+        "SHADOW is off"
+    );
+    assert_eq!(pack.defines().get("QUALITY").map(String::as_str), Some("3"));
+
+    // Back to the defaults.
+    pack.set_option_values(&Default::default());
+    assert_eq!(pack.text("lib/settings.glsl").unwrap(), FILES[0].1);
+    check(&pack);
+}
+
+#[test]
 fn opens_a_folder_pack() {
     let dir = temp_dir("folder");
     write_folder(&dir);

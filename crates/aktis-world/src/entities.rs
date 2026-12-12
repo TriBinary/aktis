@@ -1,8 +1,10 @@
 //! Reading entities from the entity region files (`entities/r.X.Z.mca`, 1.17+).
 //!
-//! Only the entity types whose look is data-driven are kept (M4): paintings, item frames,
-//! glow item frames, block displays and item displays. Others (mobs, armor stands, …) are
-//! counted and skipped; their geometry lives in game code (CLAUDE.md rule 5, M4 decision).
+//! Kept: the entity types whose look is data-driven (M4): paintings, item frames, glow item
+//! frames, block displays, item displays and (M16 task 8) text displays; since M17 also
+//! armor stands and the common mobs (see [`crate::living`]), whose geometry is Aktis's own
+//! (ADR 0035). Item stacks carry the components that change their look
+//! ([`ItemComponents`]). Other types are counted and skipped.
 //!
 //! Each chunk's NBT is `{DataVersion, Position: [I; x, z], Entities: [...]}`; entities are
 //! parsed from generic NBT values so key spellings from before and after the 1.21.5 / 26.x
@@ -12,11 +14,16 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
+use std::sync::Arc;
 
-use aktis_assets::Direction;
+use aktis_assets::{CustomModelData, Direction, DyeColor, ItemComponents};
 use fastnbt::Value;
 use glam::{DVec3, IVec3, Mat4, Quat, Vec3, Vec4};
 
+use crate::block_entities::{BannerLayer, Profile, banner_layers, pot_sherds, profile};
+use crate::living::{ArmorStand, Mob, PlayerData, armor_stand, mob, mob_kind};
+use crate::maps::MapPicture;
+use crate::text::{TextSpan, read_component};
 use crate::{BlockState, Selection, WorldError};
 
 /// An entity Aktis can draw.
@@ -43,17 +50,35 @@ pub enum EntityKind {
     BlockDisplay(BlockDisplay),
     /// `minecraft:item_display`.
     ItemDisplay(ItemDisplay),
+    /// `minecraft:text_display`.
+    TextDisplay(TextDisplay),
+    /// One of the mobs Aktis draws (M17).
+    Mob(Mob),
+    /// `minecraft:armor_stand` (M17).
+    ArmorStand(ArmorStand),
+    /// A player from the save's player files (M17, [`crate::World::load_players`]).
+    Player(PlayerData),
 }
 
 /// A painting.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Painting {
-    /// Painting variant id (`variant`), e.g. `minecraft:kebab`; `None` if missing or inline.
-    pub variant: Option<String>,
+    /// The variant (`variant`); `None` if missing or unreadable.
+    pub variant: Option<PaintingRef>,
     /// Direction the painting faces (out of the wall).
     pub facing: Direction,
     /// The block the painting hangs in (its anchor).
     pub block_pos: IVec3,
+}
+
+/// Which painting variant a painting shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaintingRef {
+    /// A registry id, e.g. `minecraft:kebab`, looked up in the jar's data.
+    Id(String),
+    /// A variant given in full: written inline in the save, or a datapack's variant that
+    /// [`crate::World::load_entities`] resolved (M17).
+    Inline(aktis_assets::PaintingVariant),
 }
 
 /// An item frame.
@@ -73,13 +98,55 @@ pub struct ItemFrame {
     pub invisible: bool,
 }
 
-/// An item (id and count only; components are not read yet).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// An item.
+#[derive(Debug, Clone, PartialEq)]
 pub struct ItemStack {
     /// Item id, e.g. `minecraft:diamond_sword`.
     pub id: String,
     /// Stack size.
     pub count: i32,
+    /// The components that change its look (`components`, or the older `tag`).
+    pub components: ItemComponents,
+    /// A filled map's picture (`map_id`'s file), read for framed maps by
+    /// [`crate::World::load_entities`]; shared by every stack showing that map.
+    pub map: Option<Arc<MapPicture>>,
+    /// What the game's special item renderers read (banner layers, profile, sherds).
+    pub block_data: ItemBlockData,
+}
+
+/// The parts of an item that its special renderer draws (M17 task 6): a banner's or
+/// shield's layers and a shield's base colour, a player head's profile, a decorated pot's
+/// sherds. Read from the components (`banner_patterns`, `base_color`, `profile`,
+/// `pot_decorations`) or the older `tag` (`BlockEntityTag.Patterns` and `Base`,
+/// `SkullOwner`, `BlockEntityTag.sherds`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct ItemBlockData {
+    /// Banner pattern layers from the bottom up.
+    pub banner_patterns: Vec<BannerLayer>,
+    /// A shield's base colour (a banner's is in its item id).
+    pub base_color: Option<DyeColor>,
+    /// A player head's profile.
+    pub profile: Option<Profile>,
+    /// A decorated pot's sides (back, left, right, front); `None` for a plain pot.
+    pub pot_sherds: Option<[String; 4]>,
+}
+
+impl ItemStack {
+    /// One plain item with no components.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            count: 1,
+            components: ItemComponents::default(),
+            map: None,
+            block_data: ItemBlockData::default(),
+        }
+    }
+
+    /// Whether it is a filled map.
+    pub fn is_filled_map(&self) -> bool {
+        matches!(self.id.as_str(), "minecraft:filled_map" | "filled_map")
+    }
 }
 
 /// A block display.
@@ -100,6 +167,43 @@ pub struct ItemDisplay {
     pub mode: String,
     /// Transform and billboard.
     pub display: Display,
+}
+
+/// A text display.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextDisplay {
+    /// `text`.
+    pub text: Vec<TextSpan>,
+    /// `line_width`: lines wrap at this many font px (default 200).
+    pub line_width: u32,
+    /// `background` as ARGB (default `0x40000000`, a quarter-opaque black).
+    pub background: u32,
+    /// `default_background`: the game's default background instead of `background`.
+    pub default_background: bool,
+    /// `text_opacity` 0–255 (default 255).
+    pub text_opacity: u8,
+    /// `shadow`: text with a drop shadow.
+    pub shadow: bool,
+    /// `see_through`: visible through blocks in the game (not used by Aktis).
+    pub see_through: bool,
+    /// `alignment` of the lines.
+    pub alignment: TextAlign,
+    /// `brightness`' block light, if the display overrides its light.
+    pub brightness: Option<u8>,
+    /// Transform and billboard.
+    pub display: Display,
+}
+
+/// How a text display's lines line up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TextAlign {
+    /// Centred (the default).
+    #[default]
+    Center,
+    /// Against the left edge.
+    Left,
+    /// Against the right edge.
+    Right,
 }
 
 /// What display entities share.
@@ -135,20 +239,32 @@ pub struct EntityStats {
     pub failed_chunks: usize,
     /// Entities kept (supported types inside the selection).
     pub kept: usize,
-    /// Entities of other types (mobs, armor stands, …), skipped.
+    /// Entities of other types (other mobs, minecarts, dropped items, …), skipped.
     pub skipped: usize,
     /// Supported entities whose data couldn't be read (logged), skipped.
     pub invalid: usize,
+    /// Map pictures read for framed maps.
+    pub maps: usize,
 }
 
-/// Reads the supported entities inside `selection` from the entity region files in `dir`.
-/// A missing folder or region file just means no entities.
+/// Reads the supported entities inside `selection` from the entity region files in `dir`
+/// (`Entities`), or from the chunk region files of a save before 20w45a, which keep them in
+/// `Level.Entities` (M18 task 7; before 1.13 through [`crate::legacy::modernize_entity`]). A missing folder or region file just means no entities.
 pub(crate) fn load(
     dir: &Path,
     selection: &Selection,
 ) -> Result<(Vec<Entity>, EntityStats), WorldError> {
+    load_in(dir, selection, selection.chunks())
+}
+
+/// [`load`] reading only the entity chunks `chunks` (an area that moves, M22 task 1).
+pub(crate) fn load_in(
+    dir: &Path,
+    selection: &Selection,
+    chunks: impl IntoIterator<Item = (i32, i32)>,
+) -> Result<(Vec<Entity>, EntityStats), WorldError> {
     let mut by_region: BTreeMap<(i32, i32), Vec<(i32, i32)>> = BTreeMap::new();
-    for (cx, cz) in selection.chunks() {
+    for (cx, cz) in chunks {
         by_region
             .entry((cx.div_euclid(32), cz.div_euclid(32)))
             .or_default()
@@ -171,16 +287,15 @@ pub(crate) fn load(
             Err(e) => return Err(e.into()),
         };
         for (cx, cz) in chunks {
-            let bytes =
-                match region.read_chunk(cx.rem_euclid(32) as usize, cz.rem_euclid(32) as usize) {
-                    Ok(Some(b)) => b,
-                    Ok(None) => continue,
-                    Err(e) => {
-                        log::warn!("entity chunk {cx},{cz} in {}: {e}", path.display());
-                        stats.failed_chunks += 1;
-                        continue;
-                    }
-                };
+            let bytes = match crate::region::read_chunk(&mut region, dir, cx, cz) {
+                Ok(Some(b)) => b,
+                Ok(None) => continue,
+                Err(e) => {
+                    log::warn!("entity chunk {cx},{cz} in {}: {e}", path.display());
+                    stats.failed_chunks += 1;
+                    continue;
+                }
+            };
             let root: Value = match fastnbt::from_bytes(&bytes) {
                 Ok(v) => v,
                 Err(e) => {
@@ -190,9 +305,21 @@ pub(crate) fn load(
                 }
             };
             stats.chunks += 1;
-            if let Some(Value::List(list)) = get(&root, &["Entities"]) {
+            let list = get(&root, &["Entities"])
+                .or_else(|| get(&root, &["Level"]).and_then(|l| get(l, &["Entities"])));
+            // Before 1.13 (M22 task 8): old ids, 2D item-frame facing, old painting names.
+            let pre_flattening = get(&root, &["Level"]).is_some()
+                && int(&root, &["DataVersion"])
+                    .is_none_or(|v| v < i64::from(crate::legacy::FLATTENING));
+            if let Some(Value::List(list)) = list {
                 for e in list {
-                    collect(e, selection, &mut entities, &mut stats);
+                    if pre_flattening {
+                        let mut e = e.clone();
+                        crate::legacy::modernize_entity(&mut e);
+                        collect(&e, selection, &mut entities, &mut stats);
+                    } else {
+                        collect(e, selection, &mut entities, &mut stats);
+                    }
                 }
             }
         }
@@ -237,11 +364,19 @@ fn collect(nbt: &Value, selection: &Selection, out: &mut Vec<Entity>, stats: &mu
     }
 }
 
-fn is_supported(id: &str) -> bool {
-    matches!(
-        id.strip_prefix("minecraft:").unwrap_or(id),
-        "painting" | "item_frame" | "glow_item_frame" | "block_display" | "item_display"
-    )
+pub(crate) fn is_supported(id: &str) -> bool {
+    let short = id.strip_prefix("minecraft:").unwrap_or(id);
+    mob_kind(short).is_some()
+        || matches!(
+            short,
+            "painting"
+                | "item_frame"
+                | "glow_item_frame"
+                | "block_display"
+                | "item_display"
+                | "text_display"
+                | "armor_stand"
+        )
 }
 
 /// Parses one supported entity; `None` if required data is missing.
@@ -255,7 +390,7 @@ pub(crate) fn parse_entity(id: &str, nbt: &Value) -> Option<Entity> {
     let short = id.strip_prefix("minecraft:").unwrap_or(id);
     let kind = match short {
         "painting" => EntityKind::Painting(Painting {
-            variant: string(nbt, &["variant", "Variant", "Motive"]),
+            variant: painting_ref(nbt),
             facing: horizontal_facing(int(nbt, &["facing", "Facing"])?)?,
             block_pos: block_pos(nbt).unwrap_or_else(|| pos.floor().as_ivec3()),
         }),
@@ -276,7 +411,26 @@ pub(crate) fn parse_entity(id: &str, nbt: &Value) -> Option<Entity> {
             mode: string(nbt, &["item_display"]).unwrap_or_else(|| "none".to_owned()),
             display: display(nbt),
         }),
-        _ => return None,
+        "text_display" => EntityKind::TextDisplay(TextDisplay {
+            text: get(nbt, &["text"]).map(read_component).unwrap_or_default(),
+            line_width: int(nbt, &["line_width"]).map_or(200, |w| w.clamp(0, 4096) as u32),
+            background: int(nbt, &["background"]).map_or(0x4000_0000, |b| b as u32),
+            default_background: int(nbt, &["default_background"]).unwrap_or(0) != 0,
+            text_opacity: int(nbt, &["text_opacity"]).map_or(255, |o| o as u8),
+            shadow: int(nbt, &["shadow"]).unwrap_or(0) != 0,
+            see_through: int(nbt, &["see_through"]).unwrap_or(0) != 0,
+            alignment: match string(nbt, &["alignment"]).as_deref() {
+                Some("left") => TextAlign::Left,
+                Some("right") => TextAlign::Right,
+                _ => TextAlign::Center,
+            },
+            brightness: get(nbt, &["brightness"])
+                .and_then(|b| int(b, &["block"]))
+                .map(|b| b.clamp(0, 15) as u8),
+            display: display(nbt),
+        }),
+        "armor_stand" => EntityKind::ArmorStand(armor_stand(nbt)),
+        other => EntityKind::Mob(mob(mob_kind(other)?, nbt)),
     };
     Some(Entity {
         id: format!("minecraft:{short}"),
@@ -286,13 +440,33 @@ pub(crate) fn parse_entity(id: &str, nbt: &Value) -> Option<Entity> {
     })
 }
 
+/// A painting's `variant` (also `Variant`, `Motive`): an id, or an inline variant
+/// (`{asset_id, width, height}`, 1.21.5+).
+fn painting_ref(nbt: &Value) -> Option<PaintingRef> {
+    match get(nbt, &["variant", "Variant", "Motive"])? {
+        Value::String(id) => Some(PaintingRef::Id(id.clone())),
+        v @ Value::Compound(_) => {
+            let asset = string(v, &["asset_id"])?;
+            let size = |k: &str| int(v, &[k]).unwrap_or(0);
+            match aktis_assets::PaintingVariant::from_parts(&asset, size("width"), size("height")) {
+                Ok(variant) => Some(PaintingRef::Inline(variant)),
+                Err(e) => {
+                    log::warn!("inline painting variant {asset}: {e}");
+                    None
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
 /// The first of `keys` present in compound `v`.
-fn get<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+pub(crate) fn get<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
     let Value::Compound(map) = v else { return None };
     keys.iter().find_map(|k| map.get(*k))
 }
 
-fn string(v: &Value, keys: &[&str]) -> Option<String> {
+pub(crate) fn string(v: &Value, keys: &[&str]) -> Option<String> {
     match get(v, keys)? {
         Value::String(s) => Some(s.clone()),
         _ => None,
@@ -300,11 +474,11 @@ fn string(v: &Value, keys: &[&str]) -> Option<String> {
 }
 
 /// An integer of any NBT width.
-fn int(v: &Value, keys: &[&str]) -> Option<i64> {
+pub(crate) fn int(v: &Value, keys: &[&str]) -> Option<i64> {
     as_int(get(v, keys)?)
 }
 
-fn as_int(v: &Value) -> Option<i64> {
+pub(crate) fn as_int(v: &Value) -> Option<i64> {
     match v {
         Value::Byte(x) => Some(i64::from(*x)),
         Value::Short(x) => Some(i64::from(*x)),
@@ -314,7 +488,7 @@ fn as_int(v: &Value) -> Option<i64> {
     }
 }
 
-fn as_float(v: &Value) -> Option<f64> {
+pub(crate) fn as_float(v: &Value) -> Option<f64> {
     match v {
         Value::Float(x) => Some(f64::from(*x)),
         Value::Double(x) => Some(*x),
@@ -323,14 +497,14 @@ fn as_float(v: &Value) -> Option<f64> {
 }
 
 /// A list of exactly `n` numbers.
-fn doubles(v: &Value, n: usize) -> Option<Vec<f64>> {
+pub(crate) fn doubles(v: &Value, n: usize) -> Option<Vec<f64>> {
     let Value::List(items) = v else { return None };
     (items.len() == n)
         .then(|| items.iter().map(as_float).collect::<Option<Vec<_>>>())
         .flatten()
 }
 
-fn floats(v: &Value, n: usize) -> Option<Vec<f32>> {
+pub(crate) fn floats(v: &Value, n: usize) -> Option<Vec<f32>> {
     doubles(v, n).map(|d| d.into_iter().map(|x| x as f32).collect())
 }
 
@@ -372,14 +546,180 @@ fn facing_3d(b: i64) -> Option<Direction> {
     })
 }
 
-/// `{id, count}` (1.20.5+) or `{id, Count}`; `None` for air or an empty compound.
-fn item_stack(v: &Value) -> Option<ItemStack> {
+/// `{id, count, components}` (1.20.5+) or `{id, Count, tag}`; `None` for air or an empty
+/// compound.
+pub(crate) fn item_stack(v: &Value) -> Option<ItemStack> {
     let id = string(v, &["id"])?;
     if id == "minecraft:air" || id.is_empty() {
         return None;
     }
     let count = int(v, &["count", "Count"]).unwrap_or(1) as i32;
-    Some(ItemStack { id, count })
+    let (components, block_data) = match (get(v, &["components"]), get(v, &["tag"])) {
+        (Some(c), _) => (components(c), block_data(c)),
+        (None, Some(tag)) => (old_components(tag), old_block_data(tag)),
+        (None, None) => Default::default(),
+    };
+    Some(ItemStack {
+        id,
+        count,
+        components,
+        map: None,
+        block_data,
+    })
+}
+
+/// The special renderers' data from 1.20.5+ `components`.
+fn block_data(c: &Value) -> ItemBlockData {
+    let get = |name: &str| get(c, &[&format!("minecraft:{name}"), name]);
+    ItemBlockData {
+        banner_patterns: get("banner_patterns")
+            .map(banner_layers)
+            .unwrap_or_default(),
+        base_color: match get("base_color") {
+            Some(Value::String(s)) => DyeColor::from_name(s),
+            _ => None,
+        },
+        profile: get("profile").and_then(profile),
+        pot_sherds: get("pot_decorations").map(pot_sherds),
+    }
+}
+
+/// The special renderers' data from a pre-1.20.5 `tag`.
+fn old_block_data(tag: &Value) -> ItemBlockData {
+    let be = get(tag, &["BlockEntityTag"]);
+    ItemBlockData {
+        banner_patterns: be
+            .and_then(|b| get(b, &["Patterns"]))
+            .map(banner_layers)
+            .unwrap_or_default(),
+        base_color: be
+            .and_then(|b| int(b, &["Base"]))
+            .and_then(DyeColor::from_id),
+        profile: get(tag, &["SkullOwner"]).and_then(profile),
+        pot_sherds: be.and_then(|b| get(b, &["sherds"])).map(pot_sherds),
+    }
+}
+
+/// An RGB colour from an (A)RGB integer.
+fn rgb_int(v: &Value) -> Option<[u8; 3]> {
+    let c = as_int(v)? as u32;
+    Some([(c >> 16) as u8, (c >> 8) as u8, c as u8])
+}
+
+/// An RGB colour from an integer or a list of three 0..1 floats.
+fn rgb(v: &Value) -> Option<[u8; 3]> {
+    if let Some(c) = rgb_int(v) {
+        return Some(c);
+    }
+    let f = doubles(v, 3)?;
+    Some(std::array::from_fn(|i| {
+        (f[i].clamp(0.0, 1.0) * 255.0).round() as u8
+    }))
+}
+
+/// 1.20.5+ `components`: `{"minecraft:dyed_color": …, …}` (removed components, `!name`,
+/// are skipped).
+fn components(v: &Value) -> ItemComponents {
+    let mut out = ItemComponents::default();
+    let Value::Compound(map) = v else { return out };
+    for (key, value) in map {
+        if key.starts_with('!') {
+            continue;
+        }
+        let name = if key.contains(':') {
+            key.clone()
+        } else {
+            format!("minecraft:{key}")
+        };
+        match name.strip_prefix("minecraft:").unwrap_or("") {
+            // An integer since 1.21.5, `{rgb}` before.
+            "dyed_color" => {
+                out.dyed_color = rgb_int(value).or_else(|| get(value, &["rgb"]).and_then(rgb_int))
+            }
+            "custom_model_data" => out.custom_model_data = custom_model_data(value),
+            "map_id" => out.map_id = as_int(value).map(|i| i as i32),
+            "map_color" => out.map_color = rgb_int(value),
+            "item_model" => {
+                if let Value::String(m) = value {
+                    out.item_model = Some(m.clone());
+                }
+            }
+            "potion_contents" => out.potion_color = get(value, &["custom_color"]).and_then(rgb_int),
+            "equippable" => out.equipment_asset = string(value, &["asset_id"]),
+            _ => {}
+        }
+        out.present.insert(name);
+    }
+    out
+}
+
+/// `custom_model_data`: `{floats, flags, strings, colors}` (1.21.4+) or one integer (before,
+/// read as `floats[0]`).
+fn custom_model_data(v: &Value) -> CustomModelData {
+    if let Some(i) = as_int(v) {
+        return CustomModelData {
+            floats: vec![i as f32],
+            ..Default::default()
+        };
+    }
+    let list = |key: &str| match get(v, &[key]) {
+        Some(Value::List(items)) => items.as_slice(),
+        _ => &[],
+    };
+    CustomModelData {
+        floats: list("floats")
+            .iter()
+            .filter_map(as_float)
+            .map(|f| f as f32)
+            .collect(),
+        flags: list("flags")
+            .iter()
+            .filter_map(as_int)
+            .map(|b| b != 0)
+            .collect(),
+        strings: list("strings")
+            .iter()
+            .filter_map(|s| match s {
+                Value::String(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect(),
+        colors: list("colors").iter().filter_map(rgb).collect(),
+    }
+}
+
+/// Before 1.20.5: the item's `tag` (`display.color`, `display.MapColor`, `CustomModelData`,
+/// `map`, `CustomPotionColor`), named as the components they became.
+fn old_components(tag: &Value) -> ItemComponents {
+    let mut out = ItemComponents::default();
+    let mut mark = |name: &str| {
+        out.present.insert(format!("minecraft:{name}"));
+    };
+    let display = get(tag, &["display"]);
+    let dyed = display.and_then(|d| get(d, &["color"])).and_then(rgb_int);
+    let map_color = display
+        .and_then(|d| get(d, &["MapColor"]))
+        .and_then(rgb_int);
+    let cmd = int(tag, &["CustomModelData"]);
+    let map_id = int(tag, &["map"]);
+    let potion = get(tag, &["CustomPotionColor"]).and_then(rgb_int);
+    for (name, here) in [
+        ("dyed_color", dyed.is_some()),
+        ("map_color", map_color.is_some()),
+        ("custom_model_data", cmd.is_some()),
+        ("map_id", map_id.is_some()),
+        ("potion_contents", potion.is_some()),
+    ] {
+        if here {
+            mark(name);
+        }
+    }
+    out.dyed_color = dyed;
+    out.map_color = map_color;
+    out.custom_model_data.floats = cmd.map(|c| vec![c as f32]).unwrap_or_default();
+    out.map_id = map_id.map(|m| m as i32);
+    out.potion_color = potion;
+    out
 }
 
 /// `{Name, Properties}` or `{id, properties}`.
@@ -482,7 +822,7 @@ pub(crate) mod tests {
         assert_eq!(
             e.kind,
             EntityKind::Painting(Painting {
-                variant: Some("minecraft:kebab".into()),
+                variant: Some(PaintingRef::Id("minecraft:kebab".into())),
                 facing: Direction::North,
                 block_pos: IVec3::new(10, 65, -3),
             })
@@ -500,16 +840,257 @@ pub(crate) mod tests {
             panic!("not a painting");
         };
         assert_eq!(
-            (p.facing, p.block_pos, p.variant.as_deref()),
+            (p.facing, p.block_pos, p.variant),
             (
                 Direction::East,
                 IVec3::new(4, 5, 6),
-                Some("minecraft:wasteland")
+                Some(PaintingRef::Id("minecraft:wasteland".into()))
             )
         );
+        // 1.21.5+ inline variants; a bad one reads as none.
+        let inline = |w: i32| {
+            compound(vec![
+                ("Pos", pos(0.5, 0.5, 0.5)),
+                ("facing", Value::Byte(0)),
+                (
+                    "variant",
+                    compound(vec![
+                        ("asset_id", s("pack:tall")),
+                        ("width", Value::Int(w)),
+                        ("height", Value::Int(3)),
+                    ]),
+                ),
+            ])
+        };
+        let EntityKind::Painting(p) = parse_entity("painting", &inline(2)).unwrap().kind else {
+            panic!("not a painting");
+        };
+        let Some(PaintingRef::Inline(v)) = p.variant else {
+            panic!("not inline")
+        };
+        assert_eq!((v.width, v.height), (2, 3));
+        assert_eq!(v.texture.to_string(), "pack:painting/tall");
+        let EntityKind::Painting(p) = parse_entity("painting", &inline(0)).unwrap().kind else {
+            panic!("not a painting");
+        };
+        assert_eq!(p.variant, None);
         // Without a facing it can't be placed.
         let broken = compound(vec![("Pos", pos(0.0, 0.0, 0.0))]);
         assert!(parse_entity("minecraft:painting", &broken).is_none());
+    }
+
+    #[test]
+    fn item_components_in_new_and_old_forms() {
+        let stack = compound(vec![
+            ("id", s("minecraft:leather_helmet")),
+            ("count", Value::Int(1)),
+            (
+                "components",
+                compound(vec![
+                    ("minecraft:dyed_color", Value::Int(0x00FF_8000)),
+                    (
+                        "minecraft:custom_model_data",
+                        compound(vec![
+                            ("floats", floats_v(&[2.5])),
+                            ("flags", Value::List(vec![Value::Byte(0), Value::Byte(1)])),
+                            ("strings", Value::List(vec![s("ruby")])),
+                            (
+                                "colors",
+                                Value::List(vec![Value::Int(0x0A0B0C), floats_v(&[1.0, 0.0, 0.5])]),
+                            ),
+                        ]),
+                    ),
+                    ("minecraft:item_model", s("pack:hat")),
+                    (
+                        "minecraft:potion_contents",
+                        compound(vec![("custom_color", Value::Int(-16711936))]),
+                    ),
+                    ("minecraft:map_id", Value::Int(4)),
+                    ("enchantment_glint_override", Value::Byte(1)),
+                    ("!minecraft:lore", compound(vec![])),
+                ]),
+            ),
+        ]);
+        let item = item_stack(&stack).unwrap();
+        let c = &item.components;
+        assert_eq!(c.dyed_color, Some([255, 128, 0]));
+        assert_eq!(c.custom_model_data.floats, [2.5]);
+        assert_eq!(c.custom_model_data.flags, [false, true]);
+        assert_eq!(c.custom_model_data.strings, ["ruby"]);
+        assert_eq!(c.custom_model_data.colors, [[10, 11, 12], [255, 0, 128]]);
+        assert_eq!(c.item_model.as_deref(), Some("pack:hat"));
+        assert_eq!(c.potion_color, Some([0, 255, 0]));
+        assert_eq!(c.map_id, Some(4));
+        assert!(c.has("enchantment_glint_override") && !c.has("lore"));
+
+        // 1.20.5–1.21.4: `{rgb}` dye and an integer custom model data.
+        let mid = compound(vec![
+            ("id", s("minecraft:leather_boots")),
+            (
+                "components",
+                compound(vec![
+                    (
+                        "minecraft:dyed_color",
+                        compound(vec![("rgb", Value::Int(0x123456))]),
+                    ),
+                    ("minecraft:custom_model_data", Value::Int(7)),
+                ]),
+            ),
+        ]);
+        let c = item_stack(&mid).unwrap().components;
+        assert_eq!(
+            (c.dyed_color, c.custom_model_data.floats),
+            (Some([0x12, 0x34, 0x56]), vec![7.0])
+        );
+
+        // Before 1.20.5: the `tag`, named as the components it became.
+        let old = compound(vec![
+            ("id", s("minecraft:filled_map")),
+            ("Count", Value::Byte(1)),
+            (
+                "tag",
+                compound(vec![
+                    ("map", Value::Int(12)),
+                    ("CustomModelData", Value::Int(3)),
+                    (
+                        "display",
+                        compound(vec![("MapColor", Value::Int(0x46402E))]),
+                    ),
+                ]),
+            ),
+        ]);
+        let item = item_stack(&old).unwrap();
+        assert!(item.is_filled_map());
+        let c = &item.components;
+        assert_eq!(
+            (c.map_id, c.map_color),
+            (Some(12), Some([0x46, 0x40, 0x2E]))
+        );
+        assert_eq!(c.custom_model_data.floats, [3.0]);
+        assert!(c.has("map_id") && c.has("custom_model_data") && !c.has("dyed_color"));
+    }
+
+    #[test]
+    fn special_item_data_in_new_and_old_forms() {
+        let layer = |p: &str, c: Value| compound(vec![("pattern", s(p)), ("color", c)]);
+        let shield = compound(vec![
+            ("id", s("minecraft:shield")),
+            (
+                "components",
+                compound(vec![
+                    ("minecraft:base_color", s("red")),
+                    (
+                        "minecraft:banner_patterns",
+                        Value::List(vec![layer("minecraft:cross", s("white"))]),
+                    ),
+                ]),
+            ),
+        ]);
+        let d = item_stack(&shield).unwrap().block_data;
+        assert_eq!(d.base_color, Some(DyeColor::Red));
+        assert_eq!(d.banner_patterns[0].pattern, "minecraft:cross");
+        assert_eq!(d.banner_patterns[0].color, DyeColor::White);
+
+        let head = compound(vec![
+            ("id", s("minecraft:player_head")),
+            (
+                "components",
+                compound(vec![
+                    ("minecraft:profile", s("Alex")),
+                    (
+                        "minecraft:pot_decorations",
+                        Value::List(vec![
+                            s("minecraft:brick"),
+                            s("minecraft:skull_pottery_sherd"),
+                        ]),
+                    ),
+                ]),
+            ),
+        ]);
+        let d = item_stack(&head).unwrap().block_data;
+        assert_eq!(d.profile.unwrap().name.as_deref(), Some("Alex"));
+        let sherds = d.pot_sherds.unwrap();
+        assert_eq!(sherds[1], "minecraft:skull_pottery_sherd");
+        assert_eq!(sherds[3], "minecraft:brick");
+
+        // Before 1.20.5: `BlockEntityTag` and `SkullOwner`.
+        let old = compound(vec![
+            ("id", s("minecraft:shield")),
+            (
+                "tag",
+                compound(vec![
+                    (
+                        "BlockEntityTag",
+                        compound(vec![
+                            ("Base", Value::Int(11)),
+                            (
+                                "Patterns",
+                                Value::List(vec![compound(vec![
+                                    ("Pattern", s("cr")),
+                                    ("Color", Value::Int(0)),
+                                ])]),
+                            ),
+                        ]),
+                    ),
+                    ("SkullOwner", s("Steve")),
+                ]),
+            ),
+        ]);
+        let d = item_stack(&old).unwrap().block_data;
+        assert_eq!(d.base_color, Some(DyeColor::Blue));
+        assert_eq!(d.banner_patterns.len(), 1);
+        assert_eq!(d.profile.unwrap().name.as_deref(), Some("Steve"));
+        assert_eq!(
+            item_stack(&compound(vec![("id", s("minecraft:stone"))]))
+                .unwrap()
+                .block_data,
+            ItemBlockData::default()
+        );
+    }
+
+    #[test]
+    fn text_displays_read_their_text_and_look() {
+        let nbt = compound(vec![
+            ("id", s("minecraft:text_display")),
+            ("Pos", pos(1.5, 70.0, 2.5)),
+            ("text", s("Hello")),
+            ("line_width", Value::Int(50)),
+            ("background", Value::Int(-16777216)),
+            ("text_opacity", Value::Byte(-128)),
+            ("shadow", Value::Byte(1)),
+            ("alignment", s("left")),
+            (
+                "brightness",
+                compound(vec![("block", Value::Int(12)), ("sky", Value::Int(15))]),
+            ),
+        ]);
+        let EntityKind::TextDisplay(t) = parse_entity("minecraft:text_display", &nbt).unwrap().kind
+        else {
+            panic!("not a text display");
+        };
+        assert_eq!(crate::plain_text(&t.text), "Hello");
+        assert_eq!(
+            (t.line_width, t.background, t.text_opacity),
+            (50, 0xFF00_0000, 128)
+        );
+        assert!(t.shadow && !t.see_through && !t.default_background);
+        assert_eq!((t.alignment, t.brightness), (TextAlign::Left, Some(12)));
+        // Defaults.
+        let bare = compound(vec![("Pos", pos(0.0, 0.0, 0.0))]);
+        let EntityKind::TextDisplay(t) =
+            parse_entity("minecraft:text_display", &bare).unwrap().kind
+        else {
+            panic!()
+        };
+        assert!(t.text.is_empty());
+        assert_eq!(
+            (t.line_width, t.background, t.text_opacity),
+            (200, 0x4000_0000, 255)
+        );
+        assert_eq!(
+            (t.alignment, t.brightness, t.shadow),
+            (TextAlign::Center, None, false)
+        );
     }
 
     #[test]
@@ -535,10 +1116,7 @@ pub(crate) mod tests {
                 glow: true,
                 facing: Direction::North,
                 block_pos: IVec3::new(0, 70, 0),
-                item: Some(ItemStack {
-                    id: "minecraft:diamond".into(),
-                    count: 1
-                }),
+                item: Some(ItemStack::new("minecraft:diamond")),
                 item_rotation: 3,
                 invisible: true,
             })
@@ -706,6 +1284,7 @@ pub(crate) mod tests {
                 kept: 2,
                 skipped: 1,
                 invalid: 1,
+                maps: 0,
             }
         );
         let EntityKind::BlockDisplay(d) = &entities[1].kind else {

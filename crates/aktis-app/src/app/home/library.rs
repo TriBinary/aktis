@@ -1,63 +1,63 @@
 //! Home › Minecraft: the library shared by every project (ADR 0022): install folders found
-//! or added by hand, and per instance the resource and shader packs added from outside its
-//! own `resourcepacks/` and `shaderpacks/`. Choosing a world and enabling packs stay in the
-//! workspace's Project panel until the World panel replaces it.
+//! or added by hand, per instance the resource and shader packs added from outside its own
+//! `resourcepacks/` and `shaderpacks/`, and whether player-head skins are downloaded (M16).
+//! Choosing a world and enabling packs stay in the workspace's Project panel until the World
+//! panel replaces it.
 
 use super::*;
 use crate::project::instance_label;
+use crate::strings::{fill, tr};
 
 impl AktisApp {
     pub(super) fn library_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Minecraft");
-        ui.label(
-            "Installs found on this computer and folders you added. Every project picks its \
-             world and packs from these.",
-        );
-        ui.add_space(8.0);
         ui.horizontal(|ui| {
             if ui
-                .button("Add folder…")
-                .on_hover_text("A vanilla .minecraft folder, a Prism Launcher data folder or one Prism instance")
+                .button(tr().add_folder)
+                .on_hover_text(tr().a_launcher_folder_or_one_instance)
                 .clicked()
                 && let Some(dir) = rfd::FileDialog::new()
-                    .set_title("Add a Minecraft folder")
+                    .set_title(tr().add_a_minecraft_folder)
                     .pick_folder()
             {
                 self.project.add_folder(dir);
             }
-            if ui.button("Rescan").clicked() {
+            if ui.button(tr().rescan).clicked() {
                 self.project.rescan();
                 self.shader_packs_found = None;
             }
         });
         if let Some(message) = self.project.message() {
-            ui.colored_label(ui.visuals().warn_fg_color, message);
+            theme::warn(ui, message);
         }
 
         let extra = self.project.settings.extra_dirs.clone();
         if !extra.is_empty() {
-            ui.add_space(8.0);
-            ui.strong("Added folders");
+            theme::section(ui, tr().folders);
             for dir in &extra {
                 ui.horizontal(|ui| {
-                    if ui
-                        .small_button("Remove")
-                        .on_hover_text("Forget this folder (nothing on disk changes)")
-                        .clicked()
-                    {
+                    ui.label(dir.display().to_string());
+                    if ui.small_button(tr().remove).clicked() {
                         self.project.remove_folder(dir);
                         self.shader_packs_found = None;
                     }
-                    ui.label(dir.display().to_string());
                 });
             }
         }
 
-        ui.add_space(8.0);
-        ui.strong("Instances");
+        theme::section(ui, tr().skins);
+        let mut download = crate::skins::downloads();
+        if ui
+            .checkbox(&mut download, tr().download)
+            .on_hover_text(tr().fetch_player_head_skins_from_mojang)
+            .changed()
+        {
+            crate::skins::set_downloads(download);
+        }
+
+        theme::section(ui, tr().instances);
         let instances = self.project.instances().to_vec();
         if instances.is_empty() {
-            ui.weak("No Minecraft installs found. Add a folder.");
+            ui.weak(tr().none_found);
         }
         let mut forget_pack = None;
         let mut forget_shader = None;
@@ -66,13 +66,8 @@ impl AktisApp {
                 .id_salt(("library_instance", &i.game_dir))
                 .show(ui, |ui| {
                     ui.weak(i.game_dir.display().to_string());
-                    if i.has_client_jar() {
-                        ui.weak(format!("Client jar: {}", i.client_jar.display()));
-                    } else {
-                        ui.colored_label(
-                            ui.visuals().warn_fg_color,
-                            "No client jar yet: launch this version once in Minecraft.",
-                        );
+                    if !i.has_client_jar() {
+                        theme::warn(ui, tr().no_client_jar_launch_this_version);
                     }
                     let added = self
                         .project
@@ -81,7 +76,7 @@ impl AktisApp {
                         .get(&i.game_dir)
                         .map(|c| c.added.clone())
                         .unwrap_or_default();
-                    pack_list(ui, "Resource packs added", &added, |pack| {
+                    pack_list(ui, tr().resource_packs, &added, |pack| {
                         forget_pack = Some((i.game_dir.clone(), pack.to_owned()));
                     });
                     let shaders = self
@@ -89,13 +84,9 @@ impl AktisApp {
                         .get(&i.game_dir)
                         .map(|c| c.added.clone())
                         .unwrap_or_default();
-                    pack_list(ui, "Shader packs added", &shaders, |pack| {
+                    pack_list(ui, tr().shader_packs, &shaders, |pack| {
                         forget_shader = Some((i.game_dir.clone(), pack.to_owned()));
                     });
-                    ui.weak(
-                        "Packs in the instance's own resourcepacks/ and shaderpacks/ folders are \
-                         always offered.",
-                    );
                 });
         }
         if let Some((game, pack)) = forget_pack {
@@ -118,23 +109,17 @@ fn pack_list(ui: &mut egui::Ui, heading: &str, packs: &[PathBuf], mut forget: im
     if packs.is_empty() {
         return;
     }
-    ui.add_space(4.0);
-    ui.label(heading);
+    theme::section(ui, heading);
     for pack in packs {
         ui.horizontal(|ui| {
-            if ui
-                .small_button("Forget")
-                .on_hover_text("Remove from the list (the pack stays on disk)")
-                .clicked()
-            {
-                forget(pack);
-            }
-            let missing = !pack.exists();
             let text = pack.display().to_string();
-            if missing {
-                ui.colored_label(ui.visuals().warn_fg_color, format!("{text} (missing)"));
-            } else {
+            if pack.exists() {
                 ui.label(text);
+            } else {
+                theme::warn(ui, fill(tr().text_missing, &[("text", &text)]));
+            }
+            if ui.small_button(tr().forget).clicked() {
+                forget(pack);
             }
         });
     }

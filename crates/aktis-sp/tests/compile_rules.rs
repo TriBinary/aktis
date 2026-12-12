@@ -22,6 +22,7 @@ fn compile(files: &[(&str, &str)], program: &str) -> Result<CompiledProgram, Com
     let source = set
         .programs
         .get(program)
+        .or_else(|| set.computes.get(program))
         .unwrap_or_else(|| panic!("no program {program}"));
     ProgramCompiler::new().unwrap().compile(&pack, source)
 }
@@ -888,4 +889,416 @@ void main() {
     // Vulkan names for the vertex and instance index.
     assert!(vs.contains("gl_VertexIndex % 2"), "{vs}");
     assert!(vs.contains("gl_InstanceIndex"), "{vs}");
+}
+
+fn compile_clipped(files: &[(&str, &str)], program: &str) -> CompiledProgram {
+    let pack = pack(files);
+    let set = pack.programs("minecraft:overworld");
+    let source = set.programs.get(program).expect("program");
+    let options = aktis_sp::ProgramOptions {
+        clip: true,
+        ..Default::default()
+    };
+    ProgramCompiler::new()
+        .unwrap()
+        .compile_with(&pack, source, &options)
+        .unwrap()
+}
+
+/// M19 task 4: `dh_shadow`'s hole test discards inside the detail area's columns, after
+/// the clip box and before the pack's main; only with `hole`.
+#[test]
+fn the_detail_hole_test_is_injected() {
+    let files = [
+        ("world0/gbuffers_terrain.vsh", LEGACY_VSH),
+        ("world0/gbuffers_terrain.fsh", LEGACY_FSH),
+    ];
+    let pack = pack(&files);
+    let set = pack.programs("minecraft:overworld");
+    let source = set.programs.get("gbuffers_terrain").expect("program");
+    let options = aktis_sp::ProgramOptions {
+        clip: true,
+        hole: true,
+        ..Default::default()
+    };
+    let p = ProgramCompiler::new()
+        .unwrap()
+        .compile_with(&pack, source, &options)
+        .unwrap();
+    let fs = glsl(&p, Stage::Fragment);
+    let hole = fs
+        .find("all(lessThan(aktis_ClipPos.xz, aktis_HoleMax.xz))) discard;\n    aktis_main();")
+        .expect("hole test before main");
+    assert!(fs[..hole].contains("any(greaterThanEqual(aktis_ClipPos, aktis_ClipMax.xyz))"));
+    let names: Vec<&str> = p.layout.uniforms.iter().map(|u| u.name.as_str()).collect();
+    assert!(
+        names.contains(&"aktis_HoleMin") && names.contains(&"aktis_HoleMax"),
+        "{names:?}"
+    );
+    // The clip box alone has no hole.
+    let clipped = compile_clipped(&files, "gbuffers_terrain");
+    assert!(!glsl(&clipped, Stage::Fragment).contains("aktis_HoleMin"));
+}
+
+#[test]
+fn the_clip_box_test_is_injected() {
+    // A legacy program: the test reads the legacy position and normal inputs.
+    let files = [
+        ("world0/gbuffers_terrain.vsh", LEGACY_VSH),
+        ("world0/gbuffers_terrain.fsh", LEGACY_FSH),
+    ];
+    let p = compile_clipped(&files, "gbuffers_terrain");
+    let (vs, fs) = (glsl(&p, Stage::Vertex), glsl(&p, Stage::Fragment));
+    assert!(
+        vs.contains(
+            "aktis_ClipPos = aktis_Vertex.xyz + chunkOffset - aktis_Normal * (1.0 / 256.0);"
+        ),
+        "{vs}"
+    );
+    let at = location_of(vs, "aktis_ClipPos").expect("vertex output");
+    assert_eq!(location_of(fs, "aktis_ClipPos"), Some(at), "{fs}");
+    // The fragment test comes before the pack's main.
+    let test = fs
+        .find("discard;\n    aktis_main();")
+        .expect("test before main");
+    assert!(fs[..test].contains("any(greaterThanEqual(aktis_ClipPos, aktis_ClipMax.xyz))"));
+    let names: Vec<&str> = p.layout.uniforms.iter().map(|u| u.name.as_str()).collect();
+    assert!(
+        names.contains(&"aktis_ClipMin") && names.contains(&"aktis_ClipMax"),
+        "{names:?}"
+    );
+    let inputs: Vec<(&str, u32)> = p
+        .layout
+        .vertex_inputs
+        .iter()
+        .map(|v| (v.name.as_str(), v.location))
+        .collect();
+    assert!(inputs.contains(&("gl_Vertex", 0)) && inputs.contains(&("gl_Normal", 4)));
+
+    // Without the option nothing is added.
+    let plain = compile(&files, "gbuffers_terrain").unwrap();
+    assert!(!glsl(&plain, Stage::Vertex).contains("aktis_ClipPos"));
+    assert!(
+        !plain
+            .layout
+            .uniforms
+            .iter()
+            .any(|u| u.name == "aktis_ClipMin")
+    );
+
+    // A core-style program that declares its own position and normal: the test reads them.
+    let vsh = "\
+#version 330 core
+in vec3 vaPosition;
+in vec3 vaNormal;
+uniform mat4 modelViewMatrix;
+uniform mat4 projectionMatrix;
+uniform vec3 chunkOffset;
+out vec3 n;
+void main() {
+    gl_Position = projectionMatrix * modelViewMatrix * vec4(vaPosition + chunkOffset, 1.0);
+    n = vaNormal;
+}
+";
+    let fsh = "#version 330 core\nin vec3 n;\nlayout(location = 0) out vec4 c;\nvoid main() { c = vec4(n, 1.0); }\n";
+    let p = compile_clipped(
+        &[
+            ("world0/gbuffers_water.vsh", vsh),
+            ("world0/gbuffers_water.fsh", fsh),
+        ],
+        "gbuffers_water",
+    );
+    let vs = glsl(&p, Stage::Vertex);
+    assert!(
+        vs.contains("aktis_ClipPos = vaPosition.xyz + chunkOffset - vaNormal * (1.0 / 256.0);"),
+        "{vs}"
+    );
+}
+
+/// M19 task 1: option values reach the compiled program through the rewritten sources.
+#[test]
+fn option_values_change_the_compiled_program() {
+    let files: &[(&str, &str)] = &[
+        (
+            "lib/settings.glsl",
+            "//#define TINT // Tint\n#define LEVEL 1 // [1 2]\n",
+        ),
+        (
+            "gbuffers_basic.vsh",
+            "#version 120\nvoid main() { gl_Position = ftransform(); }\n",
+        ),
+        (
+            "gbuffers_basic.fsh",
+            "#version 120\n#include \"/lib/settings.glsl\"\n\
+             #ifdef TINT\nuniform float tintAmount;\n#endif\n\
+             #if LEVEL == 2\nuniform float levelTwo;\n#endif\n\
+             void main() {\n\
+             vec4 c = vec4(1.0);\n\
+             #ifdef TINT\n c.r *= tintAmount;\n #endif\n\
+             #if LEVEL == 2\n c.g *= levelTwo;\n #endif\n\
+             gl_FragData[0] = c;\n}\n",
+        ),
+    ];
+    let uniforms = |values: &[(&str, &str)]| -> Vec<String> {
+        let values = values
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let pack = pack(files).with_option_values(&values);
+        let set = pack.programs("minecraft:overworld");
+        let p = ProgramCompiler::new()
+            .unwrap()
+            .compile(&pack, &set.programs["gbuffers_basic"])
+            .unwrap();
+        p.layout
+            .uniforms
+            .iter()
+            .map(|u| u.name.clone())
+            .filter(|n| n == "tintAmount" || n == "levelTwo")
+            .collect()
+    };
+    assert!(uniforms(&[]).is_empty(), "defaults: TINT off, LEVEL 1");
+    assert_eq!(uniforms(&[("TINT", "true")]), ["tintAmount"]);
+    assert_eq!(
+        uniforms(&[("TINT", "true"), ("LEVEL", "2")]),
+        ["tintAmount", "levelTwo"]
+    );
+}
+
+/// Iris feature flags (M24 task 2): listed and supported flags become `IRIS_FEATURE_*`
+/// macros for `shaders.properties` (read again with them) and for programs; unsupported
+/// optional flags stay undefined; unsupported required flags are reported.
+#[test]
+fn iris_feature_flags_reach_properties_and_programs() {
+    let files: &[(&str, &str)] = &[
+        (
+            "shaders.properties",
+            "iris.features.required = CUSTOM_IMAGES\n\
+             iris.features.optional = compute_shaders, SSBO FADE_VARIABLE\n\
+             #ifdef IRIS_FEATURE_COMPUTE_SHADERS\nsawCompute = yes\n#endif\n\
+             #ifdef IRIS_FEATURE_SSBO\nsawSsbo = yes\n#endif\n",
+        ),
+        (
+            "gbuffers_basic.vsh",
+            "#version 120\nvarying float fade;\n\
+             void main() { gl_Position = ftransform(); fade = mc_chunkFade; }\n",
+        ),
+        (
+            "gbuffers_basic.fsh",
+            "#version 120\nvarying float fade;\n\
+             #ifdef IRIS_FEATURE_CUSTOM_IMAGES\nuniform float withImages;\n#endif\n\
+             #ifdef IRIS_FEATURE_SSBO\nuniform float withSsbo;\n#endif\n\
+             void main() {\n vec4 c = vec4(fade);\n\
+             #ifdef IRIS_FEATURE_CUSTOM_IMAGES\n c.r *= withImages;\n#endif\n\
+             #ifdef IRIS_FEATURE_SSBO\n c.g *= withSsbo;\n#endif\n\
+             gl_FragData[0] = c;\n}\n",
+        ),
+    ];
+    let pack = pack(files);
+    assert!(pack.missing_features().is_empty());
+    for flag in ["CUSTOM_IMAGES", "COMPUTE_SHADERS", "FADE_VARIABLE"] {
+        assert!(
+            pack.macros().contains_key(&format!("IRIS_FEATURE_{flag}")),
+            "{flag} defined"
+        );
+    }
+    assert!(!pack.macros().contains_key("IRIS_FEATURE_SSBO"));
+    assert!(
+        !pack
+            .macros()
+            .contains_key("IRIS_FEATURE_ENTITY_TRANSLUCENT"),
+        "not listed"
+    );
+    assert_eq!(
+        pack.properties().get("sawCompute"),
+        Some("yes"),
+        "read again"
+    );
+    assert_eq!(pack.properties().get("sawSsbo"), None);
+
+    let set = pack.programs("minecraft:overworld");
+    let p = ProgramCompiler::new()
+        .unwrap()
+        .compile(&pack, &set.programs["gbuffers_basic"])
+        .unwrap();
+    let names: Vec<&str> = p.layout.uniforms.iter().map(|u| u.name.as_str()).collect();
+    assert!(names.contains(&"withImages"), "{names:?}");
+    assert!(!names.contains(&"withSsbo"), "{names:?}");
+    assert!(
+        names.contains(&"mc_chunkFade"),
+        "declared for the pack: {names:?}"
+    );
+
+    let missing = self::pack(&[(
+        "shaders.properties",
+        "iris.features.required = CUSTOM_IMAGES SSBO TESSELLATION_SHADERS\n",
+    )]);
+    assert_eq!(missing.missing_features(), ["SSBO", "TESSELLATION_SHADERS"]);
+    assert!(missing.macros().contains_key("IRIS_FEATURE_CUSTOM_IMAGES"));
+    let e = CompileError::MissingFeatures(missing.missing_features().to_vec());
+    assert_eq!(
+        e.to_string(),
+        "the pack needs features Aktis doesn't support: SSBO, TESSELLATION_SHADERS"
+    );
+}
+
+/// A shadow vertex stage that voxelises the way Complementary and BSL do: once per quad, an
+/// image write at the block's voxel.
+const VOXEL_VSH: &str = "\
+#version 120
+attribute vec4 mc_Entity;
+attribute vec4 at_midBlock;
+uniform sampler2D tex;
+layout(r32ui) uniform uimage3D voxel_img;
+varying vec2 texcoord;
+void UpdateVoxel(int mat) {
+    vec3 pos = gl_Vertex.xyz + at_midBlock.xyz / 64.0;
+    if (texture2D(tex, vec2(0.5)).a > 0.5) {
+        imageStore(voxel_img, ivec3(pos) + 8, uvec4(uint(mat), 0u, 0u, 0u));
+    }
+}
+void main() {
+    texcoord = gl_MultiTexCoord0.xy;
+    if (gl_VertexID % 4 == 0) UpdateVoxel(int(mc_Entity.x));
+    gl_Position = ftransform();
+}
+";
+
+const VOXEL_FSH: &str = "\
+#version 120
+uniform sampler2D tex;
+varying vec2 texcoord;
+void main() { gl_FragData[0] = texture2D(tex, texcoord); }
+";
+
+/// M24 task 3: with `replay_vertex_writes`, a vertex stage's image writes move to a compute
+/// replay that reads the vertex buffer; the draw's vertex stage no longer writes.
+#[test]
+fn vertex_image_writes_move_to_a_replay() {
+    let files = [("shadow.vsh", VOXEL_VSH), ("shadow.fsh", VOXEL_FSH)];
+    let pack = pack(&files);
+    let set = pack.programs("minecraft:overworld");
+    let source = set.programs.get("shadow").expect("program");
+    let compiler = ProgramCompiler::new().unwrap();
+    let options = aktis_sp::ProgramOptions {
+        clip: true,
+        replay_vertex_writes: true,
+        ..Default::default()
+    };
+    let p = compiler.compile_with(&pack, source, &options).unwrap();
+    let replay = p.replay.as_ref().expect("a replay");
+    let cs = replay.stage(Stage::Compute).expect("compute stage");
+    let binding = replay.vertex_buffer.expect("vertex buffer binding");
+    assert!(
+        p.layout
+            .textures
+            .iter()
+            .all(|t| t.texture_binding < binding && t.sampler_binding.is_none_or(|s| s < binding)),
+        "the vertex buffer binding is free"
+    );
+    assert!(
+        cs.glsl.contains("readonly buffer AktisReplayVertices"),
+        "{}",
+        cs.glsl
+    );
+    assert!(cs.glsl.contains("aktis_VertexIndex % 4"), "{}", cs.glsl);
+    assert!(
+        cs.glsl.contains("aktis_ClipMin.w > 0.5"),
+        "clip box kept: {}",
+        cs.glsl
+    );
+    assert!(cs.glsl.contains("imageStore(voxel_img"), "{}", cs.glsl);
+    // The replay binds what the vertex stage reads: the image and `tex`, not the fragment's.
+    let names: Vec<&str> = replay
+        .layout
+        .textures
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert!(
+        names.contains(&"voxel_img") && names.contains(&"tex"),
+        "{names:?}"
+    );
+    // The draw no longer writes from its vertex stage.
+    let vs = p.stage(Stage::Vertex).unwrap();
+    assert!(vs.glsl.contains("#define imageStore("), "{}", vs.glsl);
+    let img = p.layout.textures.iter().find(|t| t.name == "voxel_img");
+    assert!(
+        img.is_none(),
+        "no stage of the draw uses the image any more"
+    );
+
+    // Without the option, or for a vertex stage without writes, there is no replay.
+    let plain = compiler.compile(&pack, source).unwrap();
+    assert!(plain.replay.is_none());
+    let quiet = [("shadow.vsh", LEGACY_VSH), ("shadow.fsh", VOXEL_FSH)];
+    let pack = self::pack(&quiet);
+    let set = pack.programs("minecraft:overworld");
+    let p = compiler
+        .compile_with(&pack, &set.programs["shadow"], &options)
+        .unwrap();
+    assert!(p.replay.is_none());
+}
+
+/// M24 task 1 (Photon, Sildur's): matrix and struct varyings split into vector varyings, a
+/// fragment input no vertex output feeds becomes a private global, narrow fragment outputs
+/// widen to four components, signed `%` compiles, and a stage file may lack `#version`.
+#[test]
+fn varyings_outputs_and_versions_of_newer_packs() {
+    let vsh = "\
+#version 330 compatibility
+struct Fog { vec3 a; float b; mat2 m; };
+flat out mat3 tbn;
+flat out Fog fog;
+out vec2 uv;
+void main() {
+    gl_Position = ftransform();
+    tbn = mat3(1.0);
+    fog = Fog(vec3(1.0), 2.0, mat2(3.0));
+    uv = vec2(ivec2(gl_Vertex.xy) % 4);
+}
+";
+    let fsh = "\
+struct Fog { vec3 a; float b; mat2 m; };
+flat in mat3 tbn;
+flat in Fog fog;
+in vec2 uv;
+in vec3 never_written;
+layout(location = 0) out vec3 color;
+layout(location = 1) out vec2 extra;
+void main() {
+    color = tbn[1] + fog.a * fog.m[1].y + never_written + vec3(uv, fog.b);
+    extra = uv;
+}
+";
+    let files = [
+        ("composite.vsh", vsh),
+        ("composite.fsh", "#include \"/composite_body.glsl\"\n"),
+        (
+            "composite_body.glsl",
+            &format!("#version 330 compatibility\n{fsh}"),
+        ),
+    ];
+    let p = compile(&files, "composite").expect("compiles");
+    let v = glsl(&p, Stage::Vertex);
+    let f = glsl(&p, Stage::Fragment);
+    // mat3 → three vec3 varyings, the struct → one per member (the mat2 → two).
+    assert_eq!(location_of(v, "aktis_v_tbn_0_"), Some(0));
+    assert_eq!(location_of(v, "aktis_v_tbn_2_"), Some(2));
+    assert_eq!(location_of(v, "aktis_v_fog_a"), Some(3));
+    assert_eq!(location_of(v, "aktis_v_fog_m_1_"), Some(6));
+    assert_eq!(location_of(v, "uv"), Some(7));
+    assert_eq!(location_of(f, "aktis_v_fog_m_1_"), Some(6));
+    assert!(v.contains("aktis_v_fog_m_1_ = fog.m[1];"), "{v}");
+    assert!(f.contains("fog.m[1] = aktis_v_fog_m_1_;"), "{f}");
+    // No vertex output feeds it: a private global, not an input.
+    assert_eq!(location_of(f, "never_written"), None);
+    assert!(f.contains("vec3 never_written;"), "{f}");
+    // vec3 and vec2 outputs written through vec4 ones.
+    assert!(f.contains("out vec4 aktis_out_color;"), "{f}");
+    assert!(f.contains("aktis_out_color = vec4(color, 1.0);"), "{f}");
+    assert!(
+        f.contains("aktis_out_extra = vec4(extra, 0.0, 1.0);"),
+        "{f}"
+    );
 }

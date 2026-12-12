@@ -156,8 +156,11 @@ pub struct ShadowColor {
     pub format: wgpu::TextureFormat,
     /// Whether samplers may filter it.
     pub filterable: bool,
-    /// The texture's view.
-    pub view: wgpu::TextureView,
+    /// Main texture, and an alt texture when a `shadowcomp` pass writes the buffer or a
+    /// program samples it while writing it as an image (M19 task 2).
+    pub textures: Vec<wgpu::Texture>,
+    /// Views of `textures`.
+    pub views: Vec<wgpu::TextureView>,
 }
 
 /// The shadow map's targets (fixed size, made once per pack).
@@ -175,8 +178,15 @@ pub struct ShadowTargets {
 }
 
 impl ShadowTargets {
-    /// Creates the targets; `used[i]` = shadowcolor i is written or sampled.
-    pub fn new(gpu: &GpuContext, settings: &ShadowSettings, used: &[bool; SHADOW_COLORS]) -> Self {
+    /// Creates the targets; `used[i]` = shadowcolor i is written or sampled, `alt[i]` = it
+    /// gets an alt texture, `storage[i]` = it is bound as an image (`shadowcolorimgN`).
+    pub fn new(
+        gpu: &GpuContext,
+        settings: &ShadowSettings,
+        used: &[bool; SHADOW_COLORS],
+        alt: &[bool; SHADOW_COLORS],
+        storage: &[bool; SHADOW_COLORS],
+    ) -> Self {
         let device = &gpu.device;
         let r = settings.resolution;
         let texture = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
@@ -207,11 +217,19 @@ impl ShadowTargets {
         let colors = std::array::from_fn(|i| {
             used[i].then(|| {
                 let (format, filterable) = pack_format(&settings.colors[i].format, features);
-                let (_, view) = texture(&format!("shadowcolor{i}"), format, rt);
+                let mut usage = rt | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+                if storage[i] {
+                    usage |= wgpu::TextureUsages::STORAGE_BINDING;
+                }
+                let sides = if alt[i] { 2 } else { 1 };
+                let (textures, views) = (0..sides)
+                    .map(|side| texture(&format!("shadowcolor{i} side {side}"), format, usage))
+                    .unzip();
                 ShadowColor {
                     format,
                     filterable,
-                    view,
+                    textures,
+                    views,
                 }
             })
         });

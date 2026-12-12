@@ -7,7 +7,9 @@
 //!   block must be the grid's block there, with nothing but air or non-blocking blocks above.
 //! - `far_terrain_time_and_memory`: reads the far terrain around `AKTIS_TEST_CENTER` with
 //!   detail radius `AKTIS_TEST_DETAIL` (default 8) and far radius `AKTIS_TEST_FAR` (default
-//!   64) and prints time, counts and memory per level.
+//!   64) and prints time, counts and memory per level, and the gaps per level (M22 task 4).
+//! - `map_tiles_time`: reads every region as a map tile (M18) at levels 0, 2 and 4 and prints
+//!   the time per region.
 
 use std::time::Instant;
 
@@ -62,8 +64,9 @@ fn far_columns_match_the_block_grid() {
         far_radius: radius.min(15), // every chunk at level 0
     };
     let t = Instant::now();
+    let (states, biomes) = grid.tables_mut();
     let (far, far_stats) = world
-        .load_far(Dimension::Overworld, &area, grid.states_mut(), |_, _| {})
+        .load_far(Dimension::Overworld, &area, states, biomes, |_, _| {})
         .unwrap();
     eprintln!(
         "{} chunks of blocks; far: {far_stats:?}, {} columns in {:.1} ms",
@@ -146,13 +149,31 @@ fn far_terrain_time_and_memory() {
     let mut states = aktis_world::BlockStates::default();
     let t = Instant::now();
     let (far, stats) = world
-        .load_far(Dimension::Overworld, &area, &mut states, |_, _| {})
+        .load_far(
+            Dimension::Overworld,
+            &area,
+            &mut states,
+            &mut aktis_world::Biomes::default(),
+            |_, _| {},
+        )
         .unwrap();
     let secs = t.elapsed().as_secs_f64();
     let mut per_level = [0usize; 5];
+    let mut gaps_per_level = [0usize; 5];
+    let mut gappy_per_level = [0usize; 5];
     for c in far.chunks() {
         per_level[usize::from(c.level)] += side(c.level) * side(c.level);
+        let gaps = far.gaps(c);
+        gaps_per_level[usize::from(c.level)] += gaps.len();
+        let mut cols: Vec<u16> = gaps.iter().map(|g| g.column).collect();
+        cols.dedup();
+        gappy_per_level[usize::from(c.level)] += cols.len();
     }
+    eprintln!(
+        "gaps (M22 task 4): {} in all, {gaps_per_level:?} per level, columns with gaps \
+         {gappy_per_level:?}",
+        far.gap_count()
+    );
     eprintln!(
         "{area:?}: {} chunks in the area; {stats:?}\n{} columns {per_level:?} per level, \
          {} block states, {:.2} MiB, {secs:.2} s ({:.0} µs per read chunk)",
@@ -163,4 +184,34 @@ fn far_terrain_time_and_memory() {
         secs * 1e6 / (stats.loaded + stats.not_full + stats.failed).max(1) as f64
     );
     assert_eq!(stats.failed, 0);
+}
+
+/// Map tiles (M18 task 1): reads every region of the save at each level and prints the time
+/// per tile and the chunks read.
+#[test]
+fn map_tiles_time() {
+    let Some((world, _)) = open() else {
+        eprintln!("AKTIS_TEST_WORLD not set; skipping");
+        return;
+    };
+    let regions = world.map_regions(Dimension::Overworld).expect("regions");
+    assert!(!regions.is_empty(), "the save has region files");
+    for level in [0u8, 2, 4] {
+        let (mut states, mut biomes) = Default::default();
+        let t = Instant::now();
+        let mut chunks = 0;
+        for &r in &regions {
+            let tile = world
+                .load_map_region(Dimension::Overworld, r, level, &mut states, &mut biomes)
+                .expect("tile");
+            assert_eq!(tile.columns().len(), tile.side() * tile.side());
+            chunks += tile.stats.loaded;
+        }
+        let ms = t.elapsed().as_secs_f64() * 1e3;
+        eprintln!(
+            "level {level}: {} regions, {chunks} chunks in {ms:.0} ms ({:.1} ms per region)",
+            regions.len(),
+            ms / regions.len() as f64
+        );
+    }
 }

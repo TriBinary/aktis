@@ -1,9 +1,12 @@
 //! Project files (`project.aktis.toml` in a project folder, or a format-1
 //! `<name>.aktis.toml`): everything a render needs (mode, canvas, world, packs, engine,
-//! scene, and the timeline and output of a Video project or the views of an Image project)
+//! scene, and the timeline and output of a Video project or the views and variants of an
+//! Image project)
 //! in one TOML file. Format: `docs/subsystems/scene.md` → "Project file" and "Project
 //! format 2"; behaviour: `docs/subsystems/app.md` → "Project files".
 
+use crate::strings::{fill, tr};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use aktis_pt::PathTracerSettings;
@@ -16,7 +19,10 @@ use crate::loader::LoadRequest;
 use crate::output::{Canvas, OutputSettings};
 use crate::project::{SelectionSettings, WORLD_MAX_Y, WORLD_MIN_Y};
 use crate::pt_panel::{BOUNCE_RANGE, SPP_RANGE};
+use crate::world_look::{UnknownBlocksChoice, WorldLook};
 use aktis_assets::{DEFAULT_MAX_TEXTURE_SIZE, clamp_texture_size_cap};
+use aktis_world::ChunkSet;
+use aktis_world::structure::StructureOptions;
 
 /// Current format version (`[project] format`).
 pub const FORMAT: u32 = 2;
@@ -38,8 +44,8 @@ impl ProjectMode {
     /// "Image" or "Video".
     pub fn label(self) -> &'static str {
         match self {
-            Self::Image => "Image",
-            Self::Video => "Video",
+            Self::Image => tr().image,
+            Self::Video => tr().video,
         }
     }
 
@@ -69,19 +75,154 @@ pub struct View {
     pub roll: f32,
     /// Vertical field of view in degrees.
     pub fov_y: f32,
+    /// Projection (M11; missing = perspective).
+    pub projection: aktis_scene::Projection,
+    /// Orthographic view height in blocks (M11).
+    pub ortho_height: f32,
+    /// Distance between the eyes in blocks, VR projections (M11; missing = 0.065).
+    pub eye_separation: f32,
+    /// Lens radius in blocks (M11; missing in older files = 0, pinhole).
+    pub aperture: f32,
+    /// Focus distance in blocks (M11).
+    pub focus_distance: f32,
+    /// Lens shift in image heights (M11; missing = 0).
+    pub shift_x: f32,
+    /// Vertical lens shift (M11; missing = 0).
+    pub shift_y: f32,
+    /// Aperture shape (M11; missing = circle).
+    pub aperture_shape: aktis_scene::ApertureShape,
+    /// Aperture image, as in `scene.camera.aperture_mask` (M11; missing = none).
+    pub aperture_mask: String,
+    /// The view's picture in the project folder, `views/NNNN.png` (M21 task 2; missing =
+    /// none). Not part of the camera: [`View::matches`] ignores it.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub picture: String,
 }
 
-impl Default for View {
-    fn default() -> Self {
-        let camera = aktis_scene::Camera::default();
+impl View {
+    /// A view named `name` of `camera`'s placement and lens.
+    pub fn of(name: String, camera: &aktis_scene::Camera) -> Self {
         Self {
-            name: String::new(),
+            name,
             position: camera.position,
             yaw: camera.yaw,
             pitch: camera.pitch,
             roll: camera.roll,
             fov_y: camera.fov_y,
+            projection: camera.projection,
+            ortho_height: camera.ortho_height,
+            eye_separation: camera.eye_separation,
+            aperture: camera.aperture,
+            focus_distance: camera.focus_distance,
+            shift_x: camera.shift_x,
+            shift_y: camera.shift_y,
+            aperture_shape: camera.aperture_shape,
+            aperture_mask: camera.aperture_mask.clone(),
+            picture: String::new(),
         }
+    }
+
+    /// Moves `camera` to this view (exposure is kept).
+    pub fn apply(&self, camera: &mut aktis_scene::Camera) {
+        camera.position = self.position;
+        camera.yaw = self.yaw;
+        camera.pitch = self.pitch;
+        camera.roll = self.roll;
+        camera.fov_y = self.fov_y;
+        camera.projection = self.projection;
+        camera.ortho_height = self.ortho_height;
+        camera.eye_separation = self.eye_separation;
+        camera.aperture = self.aperture;
+        camera.focus_distance = self.focus_distance;
+        camera.shift_x = self.shift_x;
+        camera.shift_y = self.shift_y;
+        camera.aperture_shape = self.aperture_shape;
+        camera.aperture_mask = self.aperture_mask.clone();
+    }
+
+    /// Whether `camera` is on this view.
+    pub fn matches(&self, camera: &aktis_scene::Camera) -> bool {
+        Self {
+            picture: self.picture.clone(),
+            ..Self::of(self.name.clone(), camera)
+        } == *self
+    }
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self::of(String::new(), &aktis_scene::Camera::default())
+    }
+}
+
+/// `[[variants]]`: an Image project's lighting variant (M21 task 1, ADR 0046): the sun,
+/// sky and fog to render the same view with, for example at another time of day.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Variant {
+    /// Name shown in the list and in its renders' labels.
+    pub name: String,
+    /// `[variants.sun]`, as the scene's `[sun]`.
+    pub sun: aktis_scene::Sun,
+    /// `[variants.sky]`, as the scene's `[sky]`.
+    pub sky: aktis_scene::Sky,
+    /// `[variants.fog]`, as the scene's `[fog]`.
+    pub fog: aktis_scene::Fog,
+}
+
+impl Variant {
+    /// A variant named `name` of `scene`'s sun, sky and fog.
+    pub fn of(name: String, scene: &aktis_scene::Scene) -> Self {
+        Self {
+            name,
+            sun: scene.sun.clone(),
+            sky: scene.sky.clone(),
+            fog: scene.fog.clone(),
+        }
+    }
+
+    /// Gives `scene` this variant's sun, sky and fog (everything else is kept).
+    pub fn apply(&self, scene: &mut aktis_scene::Scene) {
+        scene.sun = self.sun.clone();
+        scene.sky = self.sky.clone();
+        scene.fog = self.fog.clone();
+    }
+
+    /// Whether `scene` has this variant's sun, sky and fog.
+    pub fn matches(&self, scene: &aktis_scene::Scene) -> bool {
+        self.sun == scene.sun && self.sky == scene.sky && self.fog == scene.fog
+    }
+}
+
+/// The label of a render of `variant` from the view called `view`: "Gate · Dusk", or the
+/// variant's name alone off any view.
+pub fn variant_label(view: Option<&str>, variant: &Variant) -> String {
+    match view {
+        Some(view) => format!("{view} · {}", variant.name),
+        None => variant.name.clone(),
+    }
+}
+
+/// One render job per variant (Render variants): `base` with each variant's sun, sky and
+/// fog, labelled with [`variant_label`], in the list's order.
+pub fn variant_jobs(
+    base: &ProjectFile,
+    variants: &[Variant],
+    view: Option<&str>,
+) -> Vec<(String, ProjectFile)> {
+    variants
+        .iter()
+        .map(|v| {
+            let mut project = base.clone();
+            v.apply(&mut project.scene);
+            (variant_label(view, v), project)
+        })
+        .collect()
+}
+
+impl Default for Variant {
+    fn default() -> Self {
+        Self::of(String::new(), &aktis_scene::Scene::default())
     }
 }
 
@@ -150,11 +291,22 @@ pub struct WorldSection {
     /// Save folder.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub save: Option<PathBuf>,
+    /// A structure file (`.nbt`, `.schem`, `.litematic`; M18 task 4, ADR 0040); present =
+    /// it is the world in place of `save`, and the area settings aren't used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub structure: Option<PathBuf>,
+    /// A grass floor under a structure; missing = on, written only when off.
+    #[serde(skip_serializing_if = "is_true")]
+    pub floor: bool,
     /// Block `[x, z]` centre; omitted = spawn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub center: Option<[i32; 2]>,
     /// Chunk radius (the detail radius).
     pub radius: i32,
+    /// A free-shape selection as row runs `[z, x0, x1]` (M18 task 2, ADR 0038); present =
+    /// it replaces `center` and `radius`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chunks: Option<ChunkSet>,
     /// Far-terrain radius in chunks; missing = 0 (files from before M8 render as they did),
     /// new projects write the panel's (64 by default).
     #[serde(default)]
@@ -166,6 +318,26 @@ pub struct WorldSection {
     pub y_range: [i32; 2],
     /// Texture size cap in pixels.
     pub max_texture_size: u32,
+    /// Biome blend radius in blocks, 0–7 (M10); missing = 2.
+    pub biome_blend: u8,
+    /// What blocks without a blockstate file show: `mark` or `hide` (M10); missing = mark.
+    pub unknown_blocks: UnknownBlocksChoice,
+    /// Draw the save's mobs (M17); missing = on.
+    pub mobs: bool,
+    /// Draw the save's armor stands (M17); missing = on.
+    pub armor_stands: bool,
+    /// Draw the save's players (M17); missing = off.
+    pub players: bool,
+    /// Hide faces only sealed caves see (M22 task 3); missing = off (older files mesh as
+    /// they did), new projects write true.
+    #[serde(default)]
+    pub hide_caves: bool,
+    /// Reload chunks the game saves while the world is shown (M10); missing = off.
+    pub watch: bool,
+    /// Load the instance's mod jars from `game_folder`'s `mods/` (M18 task 6); missing =
+    /// on, written only when off.
+    #[serde(skip_serializing_if = "is_true")]
+    pub mods: bool,
 }
 
 impl Default for WorldSection {
@@ -175,17 +347,52 @@ impl Default for WorldSection {
             game_folder: None,
             jar: None,
             save: None,
+            structure: None,
+            floor: true,
             center: None,
             radius: sel.radius,
+            chunks: None,
             far_radius: sel.far_radius,
             memory_budget_gb: sel.memory_budget_gb,
             y_range: [sel.min_y, sel.max_y],
             max_texture_size: DEFAULT_MAX_TEXTURE_SIZE,
+            biome_blend: WorldLook::default().biome_blend,
+            unknown_blocks: UnknownBlocksChoice::Mark,
+            mobs: true,
+            armor_stands: true,
+            players: false,
+            hide_caves: true,
+            watch: false,
+            mods: true,
         }
     }
 }
 
 impl WorldSection {
+    /// The look settings (biome blend clamped).
+    pub fn look(&self) -> WorldLook {
+        WorldLook {
+            biome_blend: self.biome_blend,
+            unknown_blocks: self.unknown_blocks,
+            mobs: self.mobs,
+            armor_stands: self.armor_stands,
+            players: self.players,
+            hide_caves: self.hide_caves,
+        }
+        .normalized()
+    }
+
+    /// Sets the look settings.
+    pub fn set_look(&mut self, look: WorldLook) {
+        let look = look.normalized();
+        self.biome_blend = look.biome_blend;
+        self.unknown_blocks = look.unknown_blocks;
+        self.mobs = look.mobs;
+        self.armor_stands = look.armor_stands;
+        self.players = look.players;
+        self.hide_caves = look.hide_caves;
+    }
+
     /// The selection, clamped.
     pub fn selection(&self) -> SelectionSettings {
         SelectionSettings {
@@ -195,6 +402,7 @@ impl WorldSection {
             min_y: self.y_range[0],
             max_y: self.y_range[1],
             memory_budget_gb: self.memory_budget_gb,
+            chunks: self.chunks.clone(),
         }
         .normalized()
     }
@@ -204,6 +412,7 @@ impl WorldSection {
         let sel = sel.normalized();
         self.center = sel.center.map(|(x, z)| [x, z]);
         self.radius = sel.radius;
+        self.chunks = sel.chunks;
         self.far_radius = sel.far_radius;
         self.memory_budget_gb = sel.memory_budget_gb;
         self.y_range = [sel.min_y, sel.max_y];
@@ -219,7 +428,7 @@ pub struct PacksSection {
 }
 
 /// `[engine]`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct EngineSection {
     /// Engine in the viewport and for renders.
@@ -232,9 +441,30 @@ pub struct EngineSection {
     pub pbr: bool,
     /// Path tracer: denoise.
     pub denoise: bool,
+    /// Path tracer, Video projects: blend each denoised frame of an animation render with
+    /// the previous one (M20 task 5, ADR 0045).
+    pub temporal_denoise: bool,
+    /// Path tracer: `lights`, `light_cell`, `sun`, `tint_cap` (M14).
+    #[serde(flatten)]
+    pub lighting: crate::pt_panel::Lighting,
+    /// Path tracer, Image renders: save a PNG every this many samples (0 = off; M15
+    /// task 5).
+    pub snapshot_every: u32,
+    /// Path tracer: dump the accumulation of a render in progress every this many minutes
+    /// (0 = only on Stop and quit; M15 task 6).
+    pub dump_every: u32,
+    /// Path tracer with passes: also write each light pass as a PNG next to a render's
+    /// frames (`0001_sun.png`; M21 task 10).
+    pub pass_pngs: bool,
     /// Shader pack (zip or folder); `None` = none chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shader_pack: Option<PathBuf>,
+    /// Shader-pack option values per pack (M19 task 1, ADR 0041): pack file name
+    /// (`"BSL_v10.1.8.zip"`, not the path, so a project moves between machines) → the
+    /// options that differ from the pack's defaults (`"true"`/`"false"` for on/off ones).
+    /// A pack's table, even empty, means the project has used it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub shader_options: BTreeMap<String, aktis_sp::OptionValues>,
 }
 
 impl Default for EngineSection {
@@ -246,7 +476,13 @@ impl Default for EngineSection {
             bounces: pt.max_bounces,
             pbr: pt.pbr,
             denoise: true,
+            temporal_denoise: false,
+            lighting: crate::pt_panel::Lighting::of(&pt),
+            snapshot_every: 0,
+            dump_every: crate::dumps::DEFAULT_EVERY_MINUTES,
+            pass_pngs: false,
             shader_pack: None,
+            shader_options: BTreeMap::new(),
         }
     }
 }
@@ -274,6 +510,8 @@ pub struct ProjectFile {
     pub output: OutputSettings,
     /// `[[views]]` (Image projects; empty in Video projects).
     pub views: Vec<View>,
+    /// `[[variants]]` (M21 task 1; Image projects; empty in Video projects).
+    pub variants: Vec<Variant>,
 }
 
 /// Reading form: the scene tables sit at the top level.
@@ -283,6 +521,7 @@ struct RawFile {
     project: RawHeader,
     canvas: Option<Canvas>,
     views: Vec<View>,
+    variants: Vec<Variant>,
     world: WorldSection,
     packs: PacksSection,
     engine: EngineSection,
@@ -310,10 +549,13 @@ struct VideoTail<'a> {
     output: &'a OutputSettings,
 }
 
-/// Writing form of an Image project's views.
+/// Writing form of an Image project's views and variants.
 #[derive(Serialize)]
 struct ImageTail<'a> {
+    #[serde(skip_serializing_if = "<[View]>::is_empty")]
     views: &'a [View],
+    #[serde(skip_serializing_if = "<[Variant]>::is_empty")]
+    variants: &'a [Variant],
 }
 
 /// Whether any track of `timeline` has a key.
@@ -344,6 +586,7 @@ impl ProjectFile {
     pub fn for_job(mut self) -> Self {
         self.mode = ProjectMode::Video;
         self.views.clear();
+        self.variants.clear();
         self
     }
 
@@ -382,12 +625,22 @@ impl ProjectFile {
         world.game_folder = non_empty(world.game_folder);
         world.jar = non_empty(world.jar);
         world.save = non_empty(world.save);
+        world.structure = non_empty(world.structure);
         let sel = world.selection();
         world.set_selection(&sel);
         world.max_texture_size = clamp_texture_size_cap(world.max_texture_size);
+        let look = world.look();
+        world.set_look(look);
         let mut engine = raw.engine;
         engine.spp = engine.spp.clamp(SPP_RANGE.0, SPP_RANGE.1);
         engine.bounces = engine.bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1);
+        engine.snapshot_every = engine.snapshot_every.min(SPP_RANGE.1);
+        engine.dump_every = engine.dump_every.min(crate::dumps::MAX_EVERY_MINUTES);
+        engine.lighting = {
+            let mut pt = PathTracerSettings::default();
+            engine.lighting.apply(&mut pt);
+            crate::pt_panel::Lighting::of(&pt)
+        };
         engine.shader_pack = non_empty(engine.shader_pack);
         let from_output = Canvas {
             width: raw.output.width.unwrap_or(Canvas::default().width),
@@ -398,9 +651,19 @@ impl ProjectFile {
             _ => from_output,
         }
         .clamped_for(mode);
-        let (timeline, output, views) = match mode {
-            ProjectMode::Video => (raw.timeline, raw.output.settings.clamped(), Vec::new()),
-            ProjectMode::Image => (Timeline::default(), OutputSettings::default(), raw.views),
+        let (timeline, output, views, variants) = match mode {
+            ProjectMode::Video => (
+                raw.timeline,
+                raw.output.settings.clamped(),
+                Vec::new(),
+                Vec::new(),
+            ),
+            ProjectMode::Image => (
+                Timeline::default(),
+                OutputSettings::default(),
+                raw.views,
+                raw.variants,
+            ),
         };
         Ok(Self {
             header: Header { format: FORMAT },
@@ -420,6 +683,7 @@ impl ProjectFile {
             canvas,
             output,
             views,
+            variants,
         })
     }
 
@@ -428,7 +692,10 @@ impl ProjectFile {
     /// this form, so what a project's mode doesn't keep never counts as a change.
     pub fn normalized(mut self) -> Self {
         match self.mode {
-            ProjectMode::Video => self.views.clear(),
+            ProjectMode::Video => {
+                self.views.clear();
+                self.variants.clear();
+            }
             ProjectMode::Image => {
                 self.timeline = Timeline::default();
                 self.output = OutputSettings::default();
@@ -452,6 +719,7 @@ impl ProjectFile {
             engine: &self.engine,
             scene: &self.scene,
         })?;
+        let head = compact_chunks(&head, self.world.chunks.as_ref());
         let body = match self.mode {
             ProjectMode::Video => {
                 let tail = toml::to_string_pretty(&VideoTail {
@@ -464,9 +732,14 @@ impl ProjectFile {
                     tail.trim_end()
                 )
             }
-            ProjectMode::Image if self.views.is_empty() => head.trim_end().to_owned(),
+            ProjectMode::Image if self.views.is_empty() && self.variants.is_empty() => {
+                head.trim_end().to_owned()
+            }
             ProjectMode::Image => {
-                let tail = toml::to_string_pretty(&ImageTail { views: &self.views })?;
+                let tail = toml::to_string_pretty(&ImageTail {
+                    views: &self.views,
+                    variants: &self.variants,
+                })?;
                 format!("{}\n\n{}", head.trim_end(), tail.trim_end())
             }
         };
@@ -497,13 +770,19 @@ impl ProjectFile {
         let mut missing = Vec::new();
         match &self.world.jar {
             Some(jar) if jar.is_file() => {}
-            Some(jar) => missing.push(format!("Client jar not found: {}", jar.display())),
-            None => missing.push("The project names no client jar.".to_owned()),
+            Some(jar) => missing.push(fill(tr().client_jar_not_found, &[("jar", &jar.display())])),
+            None => missing.push(tr().the_project_names_no_client_jar.to_owned()),
         }
-        match &self.world.save {
-            Some(save) if save.join("level.dat").is_file() => {}
-            Some(save) => missing.push(format!("World not found: {}", save.display())),
-            None => missing.push("The project names no world.".to_owned()),
+        match (&self.world.structure, &self.world.save) {
+            (Some(file), _) if file.is_file() => {}
+            (Some(file), _) => {
+                missing.push(fill(tr().structure_not_found, &[("file", &file.display())]))
+            }
+            (None, Some(save)) if save.join("level.dat").is_file() => {}
+            (None, Some(save)) => {
+                missing.push(fill(tr().world_not_found, &[("world", &save.display())]))
+            }
+            (None, None) => missing.push(tr().the_project_names_no_world.to_owned()),
         }
         if !missing.is_empty() {
             return Err(missing);
@@ -512,22 +791,65 @@ impl ProjectFile {
         Ok(LoadRequest {
             jar: self.world.jar.clone().expect("checked"),
             packs: self.packs.enabled.iter().rev().cloned().collect(),
+            mods: match &self.world.game_folder {
+                Some(dir) if self.world.mods => aktis_assets::install::mod_jars(dir),
+                _ => Vec::new(),
+            },
             max_texture_size: clamp_texture_size_cap(self.world.max_texture_size),
-            world: self.world.save.clone().expect("checked"),
+            world: self
+                .world
+                .structure
+                .clone()
+                .or_else(|| self.world.save.clone())
+                .expect("checked"),
             radius: sel.radius,
             far_radius: sel.far_radius,
             center: sel.center,
             min_y: sel.min_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),
             max_y: sel.max_y.clamp(WORLD_MIN_Y, WORLD_MAX_Y),
             memory_budget_gb: sel.memory_budget_gb,
+            chunks: sel.chunks.map(std::sync::Arc::new),
+            look: self.world.look(),
+            structure: self.world.structure.as_ref().map(|_| StructureOptions {
+                floor: self.world.floor,
+            }),
         })
     }
+}
+
+/// For `skip_serializing_if`: a switch that is on by default.
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+/// `[world] chunks` with one run per line (`[z, x0, x1],`), not the pretty printer's one
+/// number per line.
+fn compact_chunks(text: &str, chunks: Option<&ChunkSet>) -> String {
+    let Some(set) = chunks else {
+        return text.to_owned();
+    };
+    let Some(start) = text.find("\nchunks = [\n") else {
+        return text.to_owned();
+    };
+    let Some(len) = text[start + 1..].find("\n]\n") else {
+        return text.to_owned();
+    };
+    let end = start + 1 + len + 3;
+    let mut out = String::with_capacity(text.len());
+    out.push_str(&text[..=start]);
+    out.push_str("chunks = [\n");
+    for [z, x0, x1] in set.runs() {
+        out.push_str(&format!("    [{z}, {x0}, {x1}],\n"));
+    }
+    out.push_str("]\n");
+    out.push_str(&text[end..]);
+    out
 }
 
 /// The file name shown in the title bar: `flyover.aktis.toml`, or "Untitled".
 pub fn display_name(path: Option<&Path>) -> String {
     path.and_then(Path::file_name).map_or_else(
-        || "Untitled".to_owned(),
+        || tr().untitled.to_owned(),
         |n| n.to_string_lossy().into_owned(),
     )
 }

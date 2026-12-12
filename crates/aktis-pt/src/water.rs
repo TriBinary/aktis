@@ -2,18 +2,25 @@
 //! `trace.wgsl` (keep them in step).
 //!
 //! A water surface is a smooth dielectric interface (index of refraction [`WATER_IOR`]):
-//! paths reflect with the Fresnel probability and refract otherwise. Inside water, light is
-//! absorbed (Beer–Lambert) with a coefficient from the water's tint, so after
-//! [`ABSORPTION_DISTANCE`] blocks it is filtered by exactly the tint colour. Shadow rays cross
-//! the surface without bending, attenuated by the Fresnel transmission and the absorption.
+//! paths reflect with the Fresnel probability and refract otherwise, about the wave normal
+//! when there are waves (M13, `aktis_render::water`). Inside water, light is absorbed
+//! (Beer–Lambert) with a coefficient from the water's colour, so after the clarity distance
+//! (`water.clarity`, [`ABSORPTION_DISTANCE`] by default) it is filtered by exactly that
+//! colour; murky water also scatters ([`WATER_G`]). Shadow rays cross the surface without
+//! bending, attenuated by the Fresnel transmission and the extinction.
 
 use glam::Vec3;
 
 /// Index of refraction of water.
 pub const WATER_IOR: f32 = 1.33;
 
-/// Blocks of water after which light is filtered by the water's tint colour.
+/// Blocks of water after which light is filtered by the water's colour, by default
+/// (`water.clarity`; the only value before M13).
 pub const ABSORPTION_DISTANCE: f32 = 8.0;
+
+/// Henyey–Greenstein anisotropy of murky water's scattering (M13 task 4): mostly forward,
+/// as in natural water.
+pub const WATER_G: f32 = 0.7;
 
 /// Smallest tint channel used for the absorption (keeps the coefficient finite).
 const MIN_TINT: f32 = 1e-4;
@@ -50,7 +57,19 @@ pub fn reflect(dir: Vec3, n: Vec3) -> Vec3 {
 /// Absorption coefficient (per block) of water with linear `tint`: `−ln(tint) /`
 /// [`ABSORPTION_DISTANCE`] per channel.
 pub fn absorption(tint: Vec3) -> Vec3 {
-    -tint.max(Vec3::splat(MIN_TINT)).map(f32::ln) / ABSORPTION_DISTANCE
+    absorption_over(tint, ABSORPTION_DISTANCE)
+}
+
+/// Absorption coefficient (per block) of water with linear `color` and clarity `distance`
+/// (blocks after which light is filtered by `color` once): `−ln(color) / distance`.
+pub fn absorption_over(color: Vec3, distance: f32) -> Vec3 {
+    -color.max(Vec3::splat(MIN_TINT)).map(f32::ln) / distance
+}
+
+/// Murky water's scattering colour, recovered from its absorption coefficient `sigma` and
+/// clarity `distance` as the shader does: the water colour.
+pub fn scattering_albedo(sigma: Vec3, distance: f32) -> Vec3 {
+    transmittance(sigma, distance)
 }
 
 /// Fraction of light per channel left after `distance` blocks in water with coefficient
@@ -128,5 +147,31 @@ mod tests {
         assert_eq!(transmittance(sigma, 0.0), Vec3::ONE);
         // Black tints stay finite.
         assert!(absorption(Vec3::ZERO).is_finite());
+    }
+
+    #[test]
+    fn clarity_sets_the_distance_and_the_colour_comes_back() {
+        let color = Vec3::new(0.2, 0.5, 0.9);
+        for clarity in [0.5, 3.0, 8.0, 40.0] {
+            let sigma = absorption_over(color, clarity);
+            let t = transmittance(sigma, clarity);
+            assert!((t - color).abs().max_element() < 1e-5, "{clarity}: {t}");
+            assert!(
+                (scattering_albedo(sigma, clarity) - color)
+                    .abs()
+                    .max_element()
+                    < 1e-5
+            );
+        }
+        // Clearer water absorbs less over the same distance.
+        let murky = transmittance(absorption_over(color, 2.0), 4.0);
+        let clear = transmittance(absorption_over(color, 16.0), 4.0);
+        assert!(clear.cmpgt(murky).all(), "{clear} vs {murky}");
+        // White water absorbs nothing.
+        assert_eq!(absorption_over(Vec3::ONE, 5.0), Vec3::ZERO);
+        assert_eq!(
+            absorption(Vec3::splat(0.3)),
+            absorption_over(Vec3::splat(0.3), 8.0)
+        );
     }
 }

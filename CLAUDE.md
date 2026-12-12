@@ -53,7 +53,9 @@ answers the question. If new ambiguity shows up mid-task, stop and ask; don't gu
    cargo fmt --all
    cargo clippy --workspace --all-targets -- -D warnings
    cargo test --workspace
+   RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
    ```
+   CI runs all four; the last one catches broken doc comments that clippy and tests miss.
 5. Update the docs and `CHANGELOG.md` (section 4).
 6. Report: what changed, how you verified it, any open questions or follow-ups, and the commit
    message(s).
@@ -82,6 +84,10 @@ Doc rules:
 - Every subsystem doc keeps a **Status** line (`Planned` / `In progress` / `Working` /
   `Stable`) and an **Open questions** list.
 - Rust public items need `///` doc comments (the workspace lint `missing_docs` enforces this).
+- Doc comments are Markdown, and rustdoc reads `<word>` as an HTML tag (an error in CI's docs
+  build). Put placeholders and generics in code spans: write `` `"<name> copy"` `` and
+  `` `Vec<u8>` ``, not "<name> copy" or Vec<u8>. The same goes for `[x]`, which rustdoc tries
+  to resolve as a link.
 - Keep docs short and concrete; prefer tables and examples to prose.
 - If code and docs disagree, fix whichever is wrong and say so in your report.
 
@@ -118,7 +124,7 @@ crates/
   aktis-sp/             shader-pack engine (OptiFine/Iris pipeline)
   aktis-app/            egui desktop app, binary name `aktis`
 docs/                   documentation system (index: docs/README.md)
-scripts/                build/release helpers (OIDN download and bundling, ADR 0011; .dmg and installer packaging, ADR 0021)
+scripts/                build/release helpers (OIDN download and bundling, ADR 0011; .dmg and installer packaging, ADR 0021; app icons)
 .github/                CI, release workflow, templates
 ```
 
@@ -138,6 +144,13 @@ engines never depend on each other.
 - Unit tests live next to the code; cross-crate tests go in `crates/<crate>/tests/`.
 - GPU tests that need a real adapter must skip gracefully when none is available, and treat
   a software adapter (`wgpu::DeviceType::Cpu`, e.g. WARP on Windows CI) as none (CI has no GPU).
+- UI: use the `theme` module's colours and helpers (`row`, `section`, `segmented`,
+  `primary`…), never raw colours or ad-hoc frames.
+- UI text stays plain and short: labels of one or two words, no explanatory lines under
+  controls, tooltips only when a label can't say it, notes as one short sentence. See
+  `docs/subsystems/app.md` → "UI text".
+- UI text comes from `crate::strings`: add the string to `strings/en.rs` and read it with
+  `tr()` (`fill` for placeholders); a test fails on UI text written as a literal elsewhere.
 
 ## 8. Git setup (for context only; never run write commands)
 

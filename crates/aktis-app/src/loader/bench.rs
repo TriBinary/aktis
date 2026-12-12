@@ -1,7 +1,7 @@
 //! M8 benchmark (opt-in): time and memory of each stage of loading a big world, as the app
 //! does it (read chunks, assets, mesh, quad grid, preview and path-tracer uploads, dropping
-//! the CPU mesh; then switching to a shader pack, which frees the other engines' data and
-//! meshes again for its own geometry), then of freeing it again. Prints a table; asserts only
+//! the CPU quad grid; then switching to a shader pack, which frees the other engines' data
+//! and builds its geometry from the kept mesh, ADR 0051), then of freeing it again. Prints a table; asserts only
 //! that the load works.
 //!
 //! ```sh
@@ -21,7 +21,7 @@ use aktis_assets::AssetStack;
 use aktis_pt::PathTracer;
 use aktis_pt::accel::QuadGrid;
 use aktis_render::GpuContext;
-use aktis_render::mesh::{MeshAssets, mesh_entities, mesh_world};
+use aktis_render::mesh::{MeshAssets, mesh_block_entities, mesh_entities, mesh_world};
 use aktis_render::preview::PreviewRenderer;
 use aktis_sp::engine::ShaderPackEngine;
 use aktis_sp::sky::CelestialTextures;
@@ -226,6 +226,9 @@ fn m8_big_world() {
         .load_entities(Dimension::Overworld, &selection)
         .map(|(e, _)| e)
         .unwrap_or_default();
+    let mut entities = entities;
+    entities.extend(world.load_players(Dimension::Overworld, &selection));
+    let entities = crate::world_look::WorldLook::default().shown(&entities);
     let chunks = stats.loaded;
     eprintln!(
         "radius {radius} around {centre}: {chunks} chunks loaded ({} missing, {} not full), \
@@ -240,20 +243,23 @@ fn m8_big_world() {
 
     t.start();
     let (stack, _) = AssetStack::open(std::path::Path::new(&jar), &[]).unwrap();
-    let assets = MeshAssets::build_with_entities(
+    let assets = MeshAssets::build_for_grid(
         &stack,
-        grid.states(),
+        &grid,
         &entities,
+        &aktis_assets::Skins::new(),
         aktis_assets::DEFAULT_MAX_TEXTURE_SIZE,
     );
     let celestial = CelestialTextures::load(&stack);
-    drop(stack);
+    // Kept with the world, as the app keeps it for shader packs (M19 task 3).
+    let stack = Arc::new(stack);
     let texture_bytes = assets.textures().bytes();
     t.row(&gpu, "Assets (texture array)", Some(texture_bytes));
 
     t.start();
     let mut mesh = mesh_world(&grid, &assets);
     mesh_entities(&entities, &assets, &mut mesh);
+    mesh_block_entities(&grid, &assets, &mut mesh);
     let mesh_bytes = mesh.heap_bytes();
     let quads = mesh.stats.quads;
     t.row(&gpu, "Mesh (CPU)", Some(mesh_bytes));
@@ -278,21 +284,22 @@ fn m8_big_world() {
     let pt_bytes = pt.stats().gpu_bytes;
     t.row(&gpu, "Path-tracer upload (GPU)", Some(pt_bytes));
 
-    // What the app keeps with the Path Tracer engine (ADR 0020): grid, assets, preview and
-    // path-tracer data; the CPU mesh and quad grid go.
+    // What the app keeps with the Path Tracer engine (ADR 0020, 0051): grid, assets, mesh,
+    // preview and path-tracer data; the quad grid's pools go (its layout stays).
     t.start();
     drop(quad_grid);
-    drop(mesh);
-    t.row(&gpu, "Drop CPU mesh and quad grid (as the app)", None);
+    t.row(&gpu, "Drop CPU quad grid (as the app)", None);
     t.row(&gpu, "Steady: Path Tracer engine", None);
 
     let pack_world = Arc::new(PackWorld {
         grid: Arc::clone(&grid),
         entities: Arc::new(entities),
-        assets,
+        assets: Arc::new(assets),
         celestial,
+        stack,
         render_distance: (radius as f32 + 0.5) * 16.0,
         far: None,
+        mesh: Arc::new(mesh),
     });
     let mut sp = ShaderPackEngine::default();
     let mut sp_bytes = None;
@@ -307,9 +314,20 @@ fn m8_big_world() {
             None,
         );
         t.start();
-        crate::shader_pack::build_now(&gpu, &mut sp, pack, Arc::clone(&pack_world)).unwrap();
+        crate::shader_pack::build_now(
+            &gpu,
+            &mut sp,
+            pack,
+            &Default::default(),
+            Arc::clone(&pack_world),
+        )
+        .unwrap();
         sp_bytes = sp.renderer().map(|r| r.world_gpu_bytes());
-        t.row(&gpu, "Shader-pack build (meshes, then geometry)", sp_bytes);
+        t.row(
+            &gpu,
+            "Shader-pack build (geometry from the kept mesh)",
+            sp_bytes,
+        );
         t.row(&gpu, "Steady: Shader Pack engine", None);
     }
 

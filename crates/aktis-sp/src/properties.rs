@@ -114,6 +114,30 @@ impl ShaderProperties {
             .map(|(_, v)| v.as_str())
     }
 
+    /// Iris feature flags the pack lists (M24 task 2): `iris.features.required` with
+    /// `required`, else `iris.features.optional`; names upper-cased, split at spaces and
+    /// commas, in file order without repeats.
+    pub fn feature_flags(&self, required: bool) -> Vec<String> {
+        let key = if required {
+            "iris.features.required"
+        } else {
+            "iris.features.optional"
+        };
+        let mut out: Vec<String> = Vec::new();
+        for name in self
+            .get(key)
+            .unwrap_or("")
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|n| !n.is_empty())
+        {
+            let name = name.to_ascii_uppercase();
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        out
+    }
+
     /// Entries whose key starts with `prefix`, as (key without the prefix, value), in file
     /// order: `with_prefix("alphaTest.")` → `("gbuffers_water", "GREATER 0.001")`, …
     pub fn with_prefix<'a>(&'a self, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {

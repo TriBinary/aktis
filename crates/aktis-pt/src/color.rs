@@ -1,13 +1,14 @@
 //! The path tracer's colour pipeline on the CPU, mirroring `trace.wgsl` (ADR 0008): linear
-//! scene radiance × `2^exposure` → ACES fit tonemap → sRGB encoding → 8 bits. Used by tests
-//! and anything that needs the displayed value of a radiance.
+//! scene radiance × `2^exposure` → tonemapper → sRGB encoding → 8 bits. The tonemappers
+//! live in [`aktis_render::tonemap`] (M15); [`display`] is the default look (ACES). Used by
+//! tests and anything that needs the displayed value of a radiance.
 
 use glam::Vec3;
 
 /// Irradiance of the sun at intensity 1, at the zenith through a clear (turbidity 3)
 /// atmosphere, on a surface facing it (green channel). With this value a white diffuse
 /// surface facing such a sun reflects radiance 1. See [`crate::sky`] for colour and altitude.
-pub const SUN_IRRADIANCE: f32 = std::f32::consts::PI;
+pub use aktis_render::sky::SUN_IRRADIANCE;
 /// Radiance of an emissive surface at light level 15, times its albedo (level `l` gives
 /// `l / 15` of it). Mirrors `EMISSION_RADIANCE` in `trace.wgsl`.
 pub const EMISSION_RADIANCE: f32 = 4.0;
@@ -23,24 +24,7 @@ pub fn emission(light_level: u8, specular: [u8; 4]) -> f32 {
 /// Sky colour (sRGB) shared with the preview (the albedo view's background).
 pub const SKY_SRGB: [f32; 3] = [0.53, 0.72, 1.0];
 
-/// Narkowicz's fit of the ACES filmic curve, per channel (0 → 0, ∞ → ~1).
-pub fn aces(x: Vec3) -> Vec3 {
-    let x = x.max(Vec3::ZERO);
-    (x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14)).clamp(Vec3::ZERO, Vec3::ONE)
-}
-
-/// sRGB transfer function (linear → encoded), per channel, clamped to 0..1.
-pub fn linear_to_srgb(c: Vec3) -> Vec3 {
-    let f = |x: f32| {
-        let x = x.clamp(0.0, 1.0);
-        if x <= 0.003_130_8 {
-            x * 12.92
-        } else {
-            1.055 * x.powf(1.0 / 2.4) - 0.055
-        }
-    };
-    Vec3::new(f(c.x), f(c.y), f(c.z))
-}
+pub use aktis_render::tonemap::{Look, aces, linear_to_srgb};
 
 /// sRGB decoding (encoded → linear), one channel.
 pub fn srgb_to_linear(c: f32) -> f32 {
@@ -51,10 +35,48 @@ pub fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
-/// The 8-bit sRGB value the path tracer displays for linear `radiance` at `exposure` (EV).
+/// The 8-bit sRGB value the path tracer displays for linear `radiance` at `exposure` (EV)
+/// with the default tonemapper (ACES).
 pub fn display(radiance: Vec3, exposure: f32) -> [u8; 3] {
-    let c = linear_to_srgb(aces(radiance * exposure.exp2())) * 255.0;
+    display_look(
+        radiance,
+        Look {
+            exposure,
+            ..Look::default()
+        },
+    )
+}
+
+/// The 8-bit sRGB value the path tracer displays for linear `radiance` with `look`.
+pub fn display_look(radiance: Vec3, look: Look) -> [u8; 3] {
+    let c = look.encode(radiance) * 255.0;
     [c.x, c.y, c.z].map(|v| v.round() as u8)
+}
+
+/// The 8-bit RGBA the path tracer displays with a transparent background (M12): `premultiplied`
+/// is the mean radiance including the sky's zero contribution, `alpha` the mean coverage. The
+/// colour is un-premultiplied before tonemapping; alpha is stored linearly.
+pub fn display_rgba(premultiplied: Vec3, alpha: f32, exposure: f32) -> [u8; 4] {
+    display_rgba_look(
+        premultiplied,
+        alpha,
+        Look {
+            exposure,
+            ..Look::default()
+        },
+    )
+}
+
+/// [`display_rgba`] with any `look`.
+pub fn display_rgba_look(premultiplied: Vec3, alpha: f32, look: Look) -> [u8; 4] {
+    let a = alpha.clamp(0.0, 1.0);
+    let color = if a > 0.0 {
+        premultiplied / a
+    } else {
+        Vec3::ZERO
+    };
+    let [r, g, b] = display_look(color, look);
+    [r, g, b, (a * 255.0).round() as u8]
 }
 
 #[cfg(test)]

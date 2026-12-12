@@ -228,7 +228,13 @@ fn render(terrain_fsh: &str, consts: &str, png: &str) -> Option<(Frame, ShaderPa
     let assets = MeshAssets::build(&stack, grid.states());
     let mesh = mesh_world(&grid, &assets);
     let atlas = Atlas::from_array(assets.textures(), 8192).unwrap();
-    let pack_mesh = geometry::build(&mesh, &grid, &atlas, &BlockIdMap::default());
+    let pack_mesh = geometry::build(
+        &mesh,
+        &grid,
+        &atlas,
+        &BlockIdMap::default(),
+        &Default::default(),
+    );
 
     // The consts live in an include the shadow program pulls in.
     let files: BTreeMap<String, Vec<u8>> = [
@@ -270,6 +276,7 @@ fn render(terrain_fsh: &str, consts: &str, png: &str) -> Option<(Frame, ShaderPa
         shadow_interval: renderer.shadow_interval(),
         far_distance: 0.0,
         far_uniform: None,
+        biome: None,
     };
     renderer.render(&gpu, &inputs).unwrap();
     let pixels = aktis_render::readback::read_rgba8(&gpu, renderer.output().unwrap()).unwrap();

@@ -10,6 +10,8 @@
 //! AKTIS_TEST_SHADERPACK=path/to/BSL.zip cargo test --release -p aktis-sp --test pack_census -- --nocapture
 //! ```
 //!
+//! `AKTIS_TEST_SP_OPTIONS=NAME=value,…` sets option values first.
+//!
 //! `AKTIS_TEST_SP_DUMP=<dir>` writes each stage's patched GLSL there
 //! (`<program>.<ext>.glsl`, also for stages that fail).
 //!
@@ -29,7 +31,19 @@ fn open_pack() -> Option<ShaderPack> {
         eprintln!("AKTIS_TEST_SHADERPACK not set; skipping");
         return None;
     };
-    Some(ShaderPack::open(Path::new(&path), &Environment::default()).expect("open shader pack"))
+    let mut pack =
+        ShaderPack::open(Path::new(&path), &Environment::default()).expect("open shader pack");
+    // `AKTIS_TEST_SP_OPTIONS=A=true,B=2` sets option values (M19 task 2).
+    if let Ok(list) = std::env::var("AKTIS_TEST_SP_OPTIONS") {
+        let values: aktis_sp::OptionValues = list
+            .split(',')
+            .filter_map(|kv| kv.split_once('='))
+            .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+            .collect();
+        pack.set_option_values(&values);
+        println!("options: {:?}", pack.option_values());
+    }
+    Some(pack)
 }
 
 /// MSL and HLSL from a validated module; the first error, if any.
@@ -96,7 +110,8 @@ fn shader_pack_census() {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     let mut failures: BTreeMap<String, usize> = BTreeMap::new();
     let start = std::time::Instant::now();
-    for (name, program) in &set.programs {
+    // Drawable programs, then compute programs (M19 task 2).
+    for (name, program) in set.programs.iter().chain(&set.computes) {
         if program.kind == ProgramKind::Other || !(program.is_graphics() || program.is_compute()) {
             continue;
         }
@@ -128,6 +143,7 @@ fn shader_pack_census() {
                     CompileError::Naga { .. } => "naga",
                     CompileError::Unsupported { .. } => "unsupported",
                     CompileError::Init(_) => "init",
+                    CompileError::MissingFeatures(_) => "features",
                 };
                 (kind, short(&e.to_string()))
             }
@@ -343,6 +359,15 @@ fn pack_listing() {
         if !passes.is_empty() {
             println!("- {group} passes: {passes:?}");
         }
+        let computes: Vec<String> = set
+            .pass_indices(group)
+            .into_iter()
+            .flat_map(|i| set.computes_for(&aktis_sp::programs::pass_name(group, i)))
+            .map(|p| p.name.clone())
+            .collect();
+        if !computes.is_empty() {
+            println!("- {group} compute programs: {computes:?}");
+        }
     }
     let other: Vec<_> = set
         .programs
@@ -421,6 +446,7 @@ fn uniforms_cover_the_pack() {
         shadow_interval: 2.0,
         far_distance: 0.0,
         far_uniform: None,
+        biome: None,
     });
     let (custom, parse_errors) = CustomUniforms::parse(&pack.properties().custom_uniforms);
     let eval_errors = custom.evaluate(&mut u);
@@ -488,6 +514,7 @@ fn runner_builds_the_pack() {
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("census runner"),
         required_limits: adapter.limits(),
+        required_features: adapter.features() & aktis_sp::OPTIONAL_FEATURES,
         ..Default::default()
     }))
     .expect("device");
@@ -547,6 +574,7 @@ fn runner_builds_the_pack() {
                     shadow_interval: renderer.shadow_interval(),
                     far_distance: 0.0,
                     far_uniform: None,
+                    biome: None,
                 },
             )
             .expect("frame");
@@ -564,4 +592,95 @@ fn runner_builds_the_pack() {
         println!("saved {}", path.display());
     }
     assert!(error.is_none(), "{error:?}");
+}
+
+/// The pack's option menu (M19 task 1): screens, sliders, profiles and labels, then each
+/// profile applied: files rewritten, programs enabled, and how many of the enabled
+/// overworld programs compile, against the defaults.
+#[test]
+fn option_menu_of_the_pack() {
+    use aktis_sp::menu::MenuItem;
+    let Some(mut pack) = open_pack() else { return };
+    let menu = pack.menu();
+    let items: usize = menu.screens.values().map(Vec::len).sum();
+    let labelled = pack
+        .options()
+        .booleans
+        .keys()
+        .chain(pack.options().values.keys())
+        .filter(|n| menu.lang.option(n) != **n)
+        .count();
+    println!(
+        "\n# {}: {} screens, {} items, {} sliders, {} profiles, {} of {} options labelled",
+        pack.name(),
+        menu.screens.len(),
+        items,
+        menu.sliders.len(),
+        menu.profiles.len(),
+        labelled,
+        pack.options().booleans.len() + pack.options().values.len()
+    );
+    let main: Vec<String> = menu.screens[""]
+        .iter()
+        .map(|i| match i {
+            MenuItem::Option(n) => menu.lang.option(n),
+            MenuItem::Screen(n) => format!("[{}]", menu.lang.screen(n)),
+            MenuItem::Empty => "<empty>".into(),
+            MenuItem::Profile => "<profile>".into(),
+        })
+        .collect();
+    println!("main screen: {main:?}");
+    // Every screen but the main one is reachable from the main one.
+    let mut reached = std::collections::BTreeSet::from([String::new()]);
+    let mut queue = vec![String::new()];
+    while let Some(s) = queue.pop() {
+        for i in &menu.screens[&s] {
+            if let MenuItem::Screen(n) = i
+                && reached.insert(n.clone())
+            {
+                queue.push(n.clone());
+            }
+        }
+    }
+    let unreached: Vec<_> = menu
+        .screens
+        .keys()
+        .filter(|s| !reached.contains(*s))
+        .collect();
+    println!("screens not linked from the main screen: {unreached:?}");
+
+    let compiler = ProgramCompiler::new().unwrap();
+    let compile_all = |pack: &ShaderPack| {
+        let set = pack.programs("minecraft:overworld");
+        let mut ok = 0;
+        let mut failed = Vec::new();
+        for (name, p) in &set.programs {
+            if set.disabled.contains(name) || p.kind == ProgramKind::Other {
+                continue;
+            }
+            match compiler.compile(pack, p) {
+                Ok(_) => ok += 1,
+                Err(_) => failed.push(name.clone()),
+            }
+        }
+        (ok, failed)
+    };
+    let (ok, failed) = compile_all(&pack);
+    println!("defaults: {ok} programs compile, failing {failed:?}");
+    for profile in menu.profiles.clone() {
+        let values = menu.apply_profile(&profile.name, pack.options(), &Default::default());
+        pack.set_option_values(&values);
+        assert_eq!(
+            menu.current_profile(pack.options(), pack.option_values()),
+            Some(profile.name.as_str()),
+            "a profile applied is the current one (unless an earlier one matches)"
+        );
+        let (ok, failed) = compile_all(&pack);
+        println!(
+            "profile {} ({}): {} values, {ok} programs compile, failing {failed:?}",
+            profile.name,
+            menu.lang.profile(&profile.name),
+            pack.option_values().len(),
+        );
+    }
 }

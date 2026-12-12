@@ -72,14 +72,17 @@ jobs:
             os: macos-latest
             target: aarch64-apple-darwin
             oidn: arm64.macos
+            ffmpeg: arm64.macos
           - name: macos-x64
             os: macos-latest
             target: x86_64-apple-darwin
             oidn: x86_64.macos
+            ffmpeg: x86_64.macos
           - name: windows-x64
             os: windows-latest
             target: x86_64-pc-windows-msvc
             oidn: x64.windows
+            ffmpeg: x64.windows
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -98,15 +101,47 @@ jobs:
           echo "OIDN_DIR=$dir" >> "$GITHUB_ENV"
           # No rpath to the download folder in shipped binaries (crates/aktis-app/build.rs).
           echo "AKTIS_OIDN_RELEASE=1" >> "$GITHUB_ENV"
+      # The LGPL ffmpeg for video export (ADR 0024), built from the pinned source; cached
+      # until scripts/build-ffmpeg.sh changes.
+      - uses: actions/cache@v4
+        with:
+          path: .ffmpeg
+          key: ffmpeg-${{ matrix.ffmpeg }}-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+      - name: Build ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: echo "FFMPEG_DIR=$(scripts/build-ffmpeg.sh ${{ matrix.ffmpeg }})" >> "$GITHUB_ENV"
+      - name: Set up MSYS2 (Windows ffmpeg build)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            make diffutils tar xz curl
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-nasm mingw-w64-x86_64-zlib mingw-w64-x86_64-pkgconf
+      - name: Build ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          dir=$(scripts/build-ffmpeg.sh ${{ matrix.ffmpeg }})
+          echo "FFMPEG_DIR=$(cygpath -m "$dir")" >> "$GITHUB_ENV"
+      # DXC for DX12 shaders: crates/aktis-render/build.rs downloads the pinned release into
+      # .dxc/auto on Windows builds (ADR 0055).
+      - uses: actions/cache@v4
+        if: runner.os == 'Windows'
+        with:
+          path: .dxc
+          key: dxc-${{ hashFiles('crates/aktis-render/build.rs') }}
+      # `denoise` is a default feature; OIDN_DIR above replaces .cargo/config.toml's.
       - name: Build
-        run: cargo build --release --locked -p aktis-app --features denoise --target ${{ matrix.target }}
+        run: cargo build --release --locked -p aktis-app --target ${{ matrix.target }}
       # macOS: Aktis.app in a .dmg (ADR 0021).
       - name: Package (macOS .dmg)
         if: runner.os == 'macOS'
         run: |
           name="aktis-${{ needs.prepare.outputs.version }}-${{ matrix.name }}"
           scripts/package-macos.sh "target/${{ matrix.target }}/release/aktis" \
-            "$OIDN_POSIX_DIR" "${{ needs.prepare.outputs.version }}" "dist/$name.dmg"
+            "$OIDN_POSIX_DIR" "$FFMPEG_DIR" "${{ needs.prepare.outputs.version }}" "dist/$name.dmg"
       # Windows: a portable folder, zipped, and the same folder as an installer (ADR 0021).
       - name: Package (Windows folder and .zip)
         if: runner.os == 'Windows'
@@ -117,6 +152,17 @@ jobs:
           cp target/${{ matrix.target }}/release/aktis.exe README.md CHANGELOG.md \
             LICENSE-MIT LICENSE-APACHE "stage/$name/"
           scripts/bundle-oidn.sh "$OIDN_POSIX_DIR" "stage/$name"
+          # Video export: aktis.exe finds ffmpeg.exe next to itself (ADR 0024).
+          cp "$FFMPEG_DIR/ffmpeg.exe" "stage/$name/"
+          # DX12 shaders: wgpu loads dxcompiler.dll from next to aktis.exe (ADR 0055).
+          cp .dxc/auto/bin/x64/dxcompiler.dll "stage/$name/"
+          mkdir -p "stage/$name/licenses/dxc"
+          cp .dxc/auto/LICENSE*.txt "stage/$name/licenses/dxc/"
+          mkdir -p "stage/$name/licenses/ffmpeg"
+          cp "$FFMPEG_DIR"/licenses/ffmpeg/* "stage/$name/licenses/ffmpeg/"
+          # The bundled fonts' SIL OFL texts (ADR 0023).
+          mkdir -p "stage/$name/licenses/fonts"
+          cp crates/aktis-app/assets/fonts/OFL-*.txt "stage/$name/licenses/fonts/"
           (cd stage && 7z a "../dist/$name.zip" "$name" > /dev/null)
           echo "STAGE_DIR=$(cygpath -w "$PWD/stage/$name")" >> "$GITHUB_ENV"
       - name: Package (Windows installer .exe)
@@ -146,6 +192,7 @@ jobs:
     needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: artifacts
@@ -153,6 +200,8 @@ jobs:
         run: |
           mkdir release
           find artifacts -type f \( -name '*.dmg' -o -name '*.exe' -o -name '*.zip' \) -exec cp {} release/ \;
+          # The LGPL source of the bundled ffmpeg travels with the binaries (ADR 0024).
+          cp "$(scripts/build-ffmpeg.sh source)" release/
           cd release && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - uses: softprops/action-gh-release@v3
         with:
