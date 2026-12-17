@@ -59,7 +59,7 @@ Mirror the previous release commit (`git log --grep '^chore: release' -1 --stat`
 | File | Change |
 |---|---|
 | `Cargo.toml` | `[workspace.package]` → `version = "X.Y.Z"` (only this line) |
-| `Cargo.lock` | Regenerate the workspace crates' versions: `cargo update --workspace --offline` (fallback without `--offline`). Only the seven `aktis-*` entries may change; if anything else changes, revert `Cargo.lock` and use `cargo metadata --format-version 1 >/dev/null` instead |
+| `Cargo.lock` | Regenerate the workspace crates' versions: `cargo update --workspace --offline` (fallback without `--offline`). Only the workspace's own `aktis-*` entries (one per crate in `crates/`) may change; if anything else changes, revert `Cargo.lock` and use `cargo metadata --format-version 1 >/dev/null` instead |
 | `CHANGELOG.md` | Below `## [Unreleased]` insert a blank line, `## [X.Y.Z] - YYYY-MM-DD`, a blank line and the summary paragraph, so all former Unreleased entries now sit under the new heading. Leave `## [Unreleased]` empty (heading only, followed by one blank line) |
 | `README.md` | Feature list only if agreed in step 2 (the README has no status line) |
 | `docs/roadmap.md` | `## Releases` table: append `\| X.Y.Z \| YYYY-MM-DD \| <contents> \| <state> \|` |

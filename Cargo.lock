@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aktis-assets",
  "aktis-pt",
@@ -83,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-assets"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "directories",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-pt"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aktis-assets",
  "aktis-render",
@@ -119,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-render"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aktis-assets",
  "aktis-scene",
@@ -140,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-scene"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "glam",
  "log",
@@ -152,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-sp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aktis-assets",
  "aktis-render",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-update"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "log",
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-world"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aktis-assets",
  "fastanvil",

@@ -6,6 +6,15 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-17
+
+App updates (M23 task 8) and viewport work: Aktis can update itself from signed releases,
+the path tracer renders a quick preview and then waits for **Render**, the app stays
+responsive while rendering, orthographic views get map-style controls and a compass, and
+the wide projections now show in the preview. Tested by hand on macOS (Apple Silicon);
+Windows is built and tested in CI but not yet smoke-tested by hand (M23). Projects from
+0.2.0 still open.
+
 ### Added
 
 - App updates: Aktis can check for new versions once a day (it asks the first time),
