@@ -11,6 +11,7 @@ mod dumps;
 mod ffmpeg;
 mod fly;
 mod focus;
+mod framing;
 mod gizmo;
 #[cfg(test)]
 mod gpu_turn;

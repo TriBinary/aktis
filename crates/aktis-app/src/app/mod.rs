@@ -462,6 +462,8 @@ pub struct AktisApp {
     frame_rate: FrameRate,
     /// Where a right-drag look started (points); the cursor is held there while it lasts.
     look_anchor: Option<egui::Pos2>,
+    /// The point an orthographic right-drag orbits round, while one is on.
+    orbit_pivot: Option<Vec3>,
     /// Viewport or Map in the middle of the workspace (M18; not saved).
     view_area: ViewArea,
     /// The chunk map's tiles, worker and view (M18 task 1).
@@ -701,6 +703,7 @@ impl AktisApp {
             error: None,
             frame_rate: FrameRate::default(),
             look_anchor: None,
+            orbit_pivot: None,
             view_area: ViewArea::Viewport,
             map: crate::map_view::MapView::default(),
             focus_pick: false,

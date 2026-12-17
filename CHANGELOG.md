@@ -6,6 +6,25 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Viewport: F (or the new Frame button) brings the loaded area back into view, keys 1–4
+  jump to the isometric corners and 5 to a top-down map view with north up. An
+  orthographic camera shows a compass.
+
+### Changed
+
+- Orthographic camera controls work like a map: W/A/S/D slide over the ground, scroll
+  zooms towards the cursor, right-drag orbits round the middle of the view and
+  middle-drag pans, so the view no longer drifts off the world.
+
+### Fixed
+
+- Fisheye, stereographic, 360°, panoramic and VR projections now show in the preview
+  (drawn from six cube faces) instead of as plain perspective, so choosing one changes the
+  viewport at once. Shader packs still show them as perspective, and the Camera tab says
+  so.
+
 ## [0.2.0] - 2026-12-10
 
 Milestones M10–M22 and M24: biomes and world look, camera and lens, sky and atmosphere,

@@ -20,9 +20,10 @@ shape (task 3): `camera.aperture_shape` and `camera.aperture_mask`. Lens shift (
 `camera.shift_x`, `camera.shift_y`, read by all three engines. Orthographic (task 5):
 `camera.projection` (`perspective` | `orthographic`) and `camera.ortho_height`, read by all
 three engines. Wide projections (task 6): `fisheye`, `stereographic`, `equirectangular`,
-`panoramic_slot`, path tracer only (`Projection::is_raster` is false: the preview and
-shader packs draw a perspective stand-in). VR stereo (task 7): `ods_left`, `ods_right`,
-`ods_stacked` and `camera.eye_separation`, path tracer only. Sky model (M12 task 1, ADR
+`panoramic_slot` (`Projection::is_raster` is false: the path tracer traces them, the
+preview draws them from six cube faces, shader packs draw a perspective stand-in). VR
+stereo (task 7): `ods_left`, `ods_right`, `ods_stacked` and `camera.eye_separation`; the
+eye offset is path tracer only (the preview shows both eyes alike). Sky model (M12 task 1, ADR
 0026): `sky.model` (`preetham` | `nishita` | `solid` | `gradient`); files without it keep
 Preetham, new projects write `nishita`. Solid and gradient skies (task 4): `sky.color` and
 `[[sky.gradient]]` stops (`Sky::gradient_stops()` cleans them up: elevations clamped to

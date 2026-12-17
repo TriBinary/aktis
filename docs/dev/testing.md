@@ -701,6 +701,13 @@ M24 (shader-pack compatibility III) added:
 BSL v10.1.8, Complementary Reimagined r5.10 and Unbound r5.10.1, Photon v1.4, Sildur's
 Vibrant v2.02 High (downloaded from Modrinth; never committed).
 
+Camera views (orthographic map controls, wide projections in the preview) added:
+
+| Crate | Tests |
+|---|---|
+| aktis-render | `camera.rs`: `cube_faces_cover_every_direction_where_the_lookup_says` (400 directions over the sphere: `cube_lookup`'s face and uv match where that face's rig projects the direction, within 0.01 px; every face basis is orthonormal and right-handed); `cube_view.rs`: `face_side_follows_the_output_within_limits`. GPU (`preview_gpu.rs`): `wide_projections_show_what_is_behind_the_camera` (a 360° panorama shows a block behind the camera at its left and right edges and sky ahead; a 360° fisheye has black corners and the block on the rim) |
+| aktis-app | `fly.rs`: `ortho_keys_slide_along_the_ground_at_view_speed` (W stays level, along the facing at 0.6 view heights/s; screen up when looking down), `ortho_zoom_keeps_the_point_under_the_cursor` (the ray under a corner pixel starts at the same point before and after, the height stops at 4096), `orbit_keeps_the_pivot_ahead`, `ortho_pan_follows_the_mouse`; `framing.rs`: `framing_shows_the_whole_box_and_keeps_the_direction` (from far off, perspective and orthographic see every corner of the box, yaw and pitch unchanged) |
+
 ## Manual smoke test (per platform)
 
 Run before closing a milestone and on each platform touched (macOS Metal, Windows DX12). It
@@ -856,5 +863,6 @@ cargo run --release
 | 139 | macOS: look at the menu bar on Home and in a workspace; try every File, Edit and Window item and ⌘N, ⌘O, ⌘S, ⇧⌘S, ⌘Z, ⇧⌘Z, ⌘M, ⌘H, ⌘Q; type in a text field, then ⌘Z, ⌘C, ⌘V, ⌘A there; ⌘Q with unsaved changes and while the queue runs | Aktis, File, Edit, Window in the menu bar and none in the workspace bar; on Home the project items are greyed; each item does what it did in the window; ⌘Z in a text field undoes the typing, not the project, and copy/paste/select-all work there; ⌘Q asks about unsaved changes and the running queue like the close button (M23 task 6) |
 | 140 | Shader packs: load Photon v1.4, then Sildur's Vibrant v2.02 High, then Complementary Unbound r5.10.1 on a world with trees, water and a lava pool; render each by day and at night | Each builds without errors and renders the world with its sky, water and shadows; Photon's block sides away from the sun are dark (known, shader-packs.md → Open questions) (M24 task 1) |
 | 141 | Shader packs, night near lava, crying obsidian or glowstone: Complementary Unbound or Reimagined with Colored Lighting 256, then BSL with Multicolored Blocklight; compare with the option off | With the option the light takes the block's colour (purple by crying obsidian, orange by lava) and no program reports an error (M24 task 3) |
+| 142 | Load a world. Camera tab: Isometric NE, then fly with W/A/S/D, scroll over different spots, right-drag, middle-drag; press 5, then 1–4; turn far away and press F (also with a perspective camera); then choose Fisheye, 360°, Panoramic and VR both with the preview, the path tracer and a shader pack | Orthographic: W/A/S/D slide over the map without cutting into it, scroll zooms towards the cursor, right-drag orbits round the middle and the build stays in view, middle-drag drags the map, the compass points north; 5 shows the map from above with north up, 1–4 the corners; F brings the loaded area back in view; each key is one undo step. Wide projections: the preview shows them like the path tracer (no seams at the cube edges), also while flying with the path tracer; with a shader pack the Camera tab says it shows them as perspective |
 
 Record the result (platform, GPU, any failures) in the PR or the milestone's roadmap entry.

@@ -7,6 +7,7 @@
 //!   and save them ([`export`]).
 
 pub mod camera;
+pub mod cube_view;
 pub mod export;
 pub mod fog;
 pub mod lod;

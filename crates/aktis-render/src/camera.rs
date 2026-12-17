@@ -19,14 +19,14 @@ pub const ORTHO_FAR: f32 = 16384.0;
 /// Widest field of view a perspective camera draws, in degrees (180 would be infinitely wide).
 pub const MAX_PERSPECTIVE_FOV: f32 = 179.0;
 
-/// Field of view, in degrees, of the perspective view that the preview and shader packs draw
-/// for a projection they can't draw (fisheye, panoramas): the Camera tab's widest
-/// perspective setting.
+/// Field of view, in degrees, of the perspective view that shader packs draw for a
+/// projection they can't draw (fisheye, panoramas, VR): the Camera tab's widest perspective
+/// setting. The preview draws those through six cube faces ([`CameraRig::cube_face`]).
 pub const STAND_IN_FOV: f32 = 110.0;
 
 /// The vertical field of view, in degrees, of the perspective projection the raster engines
-/// (preview, shader packs) draw for `camera`: its own, below [`MAX_PERSPECTIVE_FOV`], and at
-/// most [`STAND_IN_FOV`] for a projection only the path tracer draws.
+/// draw for `camera`: its own, below [`MAX_PERSPECTIVE_FOV`], and at most [`STAND_IN_FOV`]
+/// for a wide projection (the shader packs' stand-in).
 pub fn raster_fov_y(camera: &Camera) -> f32 {
     let max = if camera.projection.is_raster() {
         MAX_PERSPECTIVE_FOV
@@ -230,8 +230,7 @@ impl CameraRig {
             }
             Projection::PanoramicSlot => {
                 let (so, co) = longitude.sin_cos();
-                let tan = (self.fov.min(MAX_PERSPECTIVE_FOV.to_radians()) * 0.5).tan();
-                Some(Vec3::new(so, ndc.y * tan, co))
+                Some(Vec3::new(so, ndc.y * self.slot_tan_half(), co))
             }
             _ => unreachable!("raster or VR"),
         }
@@ -288,6 +287,89 @@ impl CameraRig {
             (ndc.x + 1.0) * 0.5 * self.size.0 as f32,
             (1.0 - ndc.y) * 0.5 * self.size.1 as f32,
         ))
+    }
+}
+
+/// The six faces of the cube the preview draws a wide projection from (fisheye, panoramas,
+/// VR): each face's `(forward, up)` in camera space (x right, y up, z forward), in the
+/// order `cube_remap.wgsl` mirrors: ahead, behind, right, left, above, below. Camera space
+/// is left-handed, so a face's right there is `up × forward`.
+pub const CUBE_FACES: [(Vec3, Vec3); 6] = [
+    (Vec3::Z, Vec3::Y),
+    (Vec3::NEG_Z, Vec3::Y),
+    (Vec3::X, Vec3::Y),
+    (Vec3::NEG_X, Vec3::Y),
+    (Vec3::Y, Vec3::NEG_Z),
+    (Vec3::NEG_Y, Vec3::Z),
+];
+
+/// `tan` of half the field of view of a cube face `side` pixels wide: a little over 90°, so
+/// neighbouring faces overlap by a pixel and the lookup never filters across an edge.
+pub fn cube_tan_half(side: u32) -> f32 {
+    let side = side.max(4) as f32;
+    side / (side - 2.0)
+}
+
+/// The cube face that camera-space `dir` looks through ([`CUBE_FACES`]) and where on it:
+/// `(face, uv)` with uv from the face's top-left corner (0..1), for faces `side` pixels
+/// wide ([`cube_tan_half`]). `cube_remap.wgsl` mirrors it.
+pub fn cube_lookup(dir: Vec3, side: u32) -> (usize, Vec2) {
+    let a = dir.abs();
+    let face = if a.z >= a.x && a.z >= a.y {
+        if dir.z > 0.0 { 0 } else { 1 }
+    } else if a.x >= a.y {
+        if dir.x > 0.0 { 2 } else { 3 }
+    } else if dir.y > 0.0 {
+        4
+    } else {
+        5
+    };
+    let (f, u) = CUBE_FACES[face];
+    let r = u.cross(f);
+    let depth = dir.dot(f) * cube_tan_half(side);
+    let st = Vec2::new(dir.dot(r), dir.dot(u)) / depth;
+    (face, Vec2::new(0.5 + 0.5 * st.x, 0.5 - 0.5 * st.y))
+}
+
+impl CameraRig {
+    /// The square perspective rig of cube face `face` ([`CUBE_FACES`]), `side` pixels
+    /// wide, round this rig's eye and turned with it: what the preview draws for a wide
+    /// projection before [`cube_lookup`] maps it onto the image.
+    pub fn cube_face(&self, face: usize, side: u32) -> CameraRig {
+        let world = |v: Vec3| self.right * v.x + self.up * v.y + self.forward * v.z;
+        let (f, u) = CUBE_FACES[face];
+        let (forward, up) = (world(f), world(u));
+        CameraRig {
+            eye: self.eye,
+            forward,
+            right: forward.cross(up),
+            up,
+            tan_half_fov: cube_tan_half(side),
+            projection: Projection::Perspective,
+            fov: std::f32::consts::FRAC_PI_2,
+            eye_separation: 0.0,
+            ortho_height: None,
+            aspect: 1.0,
+            size: (side.max(1), side.max(1)),
+            shift: Vec2::ZERO,
+            aperture: 0.0,
+            focus_distance: self.focus_distance,
+        }
+    }
+
+    /// Camera-space direction (x right, y up, z forward) of a wide or VR projection's ray
+    /// through `pixel`, without the VR eye offset; `None` where the image shows nothing
+    /// (a fisheye's corners beyond 360°) and for perspective and orthographic.
+    pub fn wide_local_dir(&self, pixel: Vec2) -> Option<Vec3> {
+        if self.projection.is_raster() {
+            return None;
+        }
+        self.wide_ray(pixel).map(|(dir, _)| dir)
+    }
+
+    /// `tan` of half the vertical field of view of the panoramic slot projection.
+    pub fn slot_tan_half(&self) -> f32 {
+        (self.fov.min(MAX_PERSPECTIVE_FOV.to_radians()) * 0.5).tan()
     }
 }
 
@@ -575,6 +657,39 @@ mod tests {
             ..Camera::default()
         };
         CameraRig::new(&camera, IVec3::ZERO, size)
+    }
+
+    #[test]
+    fn cube_faces_cover_every_direction_where_the_lookup_says() {
+        let r = wide(Projection::Fisheye, 200.0, (320, 180));
+        let side = 64;
+        let world = |v: Vec3| r.right * v.x + r.up * v.y + r.forward * v.z;
+        // A spread of directions, every face included.
+        for i in 0..400 {
+            let t = i as f32 * 0.618_034;
+            let z = 1.0 - 2.0 * (i as f32 + 0.5) / 400.0;
+            let ring = (1.0 - z * z).sqrt();
+            let dir = Vec3::new(
+                ring * (t * std::f32::consts::TAU).cos(),
+                z,
+                ring * (t * std::f32::consts::TAU).sin(),
+            );
+            let (face, uv) = cube_lookup(dir, side);
+            assert!(
+                uv.cmpge(Vec2::ZERO).all() && uv.cmple(Vec2::ONE).all(),
+                "{dir} {uv}"
+            );
+            let f = r.cube_face(face, side);
+            assert!(f.right.dot(f.up).abs() < 1e-5 && f.right.cross(f.up).dot(f.forward) < 0.0);
+            let pixel = f
+                .project(r.eye + world(dir) * 10.0)
+                .expect("in front of its face");
+            let want = uv * side as f32;
+            assert!(
+                pixel.distance(want) < 0.01,
+                "face {face}: {pixel} vs {want}"
+            );
+        }
     }
 
     /// Direction through `pixel`, in the rig's camera space (x right, y up, z forward).

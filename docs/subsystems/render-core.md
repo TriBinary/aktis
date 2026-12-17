@@ -114,7 +114,7 @@ geometry (`mesh/special_item.rs`), and statue blocks and items share the golem's
   tests: parallel rays land back on their pixel, the image is `height` blocks tall at any
   distance, depth runs 1 → 0, shift and the lens work as in perspective. Standard
   parallel projection; Chunky's `ParallelProjector` wasn't read.
-  Wide projections (M11 task 6, path tracer only): `ray(pixel)` returns `Option` and maps
+  Wide projections (M11 task 6): `ray(pixel)` returns `Option` and maps
   through `wide_dir` in camera space, from the eye, without lens shift or lens. Fisheye
   (equidistant): angle from `forward` θ = r · fov/2, r = distance from the centre in half
   image heights; `None` past θ = 180° (a 360° fisheye's corners). Stereographic:
@@ -122,9 +122,10 @@ geometry (`mesh/special_item.rs`), and statue blocks and items share the golem's
   = (1 − 2y/height)·90° (fov ignored). Panoramic slot: the same longitude, perspective up
   and down (`ndc.y · tan(fov/2)`, fov below 180°). All in the camera's basis, so pitch and
   roll tilt the panorama. `pixel_angle()` is the angle a pixel spans near the centre (the
-  path tracer's mip level). The raster engines draw these as perspective:
+  path tracer's mip level). The preview draws them through six cube faces (see "Preview
+  engine" → Wide projections); shader packs draw them as perspective:
   `raster_fov_y(camera)` clamps the field of view to `MAX_PERSPECTIVE_FOV` (179°) for
-  perspective and `STAND_IN_FOV` (110°) for the stand-in; `tan_half_fov`, `proj()` and
+  perspective and `STAND_IN_FOV` (110°) for the shader packs' stand-in; `tan_half_fov`, `proj()` and
   `ray_dir()` use it. Unit tests per projection: centre, edges and poles (equirectangular),
   the angle laws, nothing beyond 360°, no lens. Standard mappings; Chunky's projector code
   wasn't read. VR stereo (M11 task 7, `ods_ray`): an equirectangular panorama per eye; each
@@ -776,6 +777,7 @@ grows.
 | Sky | Preetham: clear colour sRGB (0.53, 0.72, 1.0) × `sky.intensity`, as before M12. Other models: the sky background pass (see "Skies") draws first in the same pass. `sky.transparent` (M12 task 5): clears to (0, 0, 0, 0) and draws no background; fog fades fragments only, so the sky stays at alpha 0 |
 | Water (M13) | See "Water in the preview" |
 | Clip box (M18 task 3, ADR 0039) | `clip_min`, `clip_max` in the frame uniform (`clip_uniform`: mesh-relative faces `lo .. hi + 1`, w = 1 when on). `fs_opaque`, `fs_cutout`, `fs_translucent` and `fs_far` discard a fragment whose position, moved 1/256 block against its face normal (from the direction bits; far terrain passes them as a flat `dir` varying), is outside `[min, max)`. Props use the same shaders. The water plane isn't clipped. Test: `the_clip_box_hides_blocks_outside_it` (GPU) |
+| Wide projections | Fisheye, stereographic, 360°, panoramic and VR (`!Projection::is_raster`): `render` draws the world six times, once per cube face (`CameraRig::cube_face`: square perspective views round the eye, turned with the camera, order ahead, behind, right, left, above, below = `CUBE_FACES`), into a six-layer `Rgba8UnormSrgb` texture with its own depth (`cube_view::CubeView`; side = half the output's longer side, 64–2048, `cube_side`). Each face's field of view is a little over 90° (`cube_tan_half`: `side / (side − 2)`), so faces overlap by a pixel and filtering never crosses an edge. Then a full-screen pass (`shaders/cube_remap.wgsl`) turns each output pixel into its projection's camera-space direction (the mirror of `CameraRig::wide_local_dir`), picks the face of its largest axis and samples it bilinearly (`cube_lookup`). Pixels that show nothing (a fisheye's corners beyond 360°) are black, or alpha 0 with a transparent background. Each face is its own submit with its own frame uniform (`draw_view`); translucent sorting is done once for the eye. VR shows without the eye offset (both eyes the same panorama). About 6× the preview's drawing while such a projection is chosen. Tests: `cube_faces_cover_every_direction_where_the_lookup_says` (unit), `wide_projections_show_what_is_behind_the_camera` (GPU) |
 | Path overlay | `set_overlay(Option<PathOverlay>)` (world-space points, key points, highlighted key): drawn last in the same pass by `shaders/path_overlay.wgsl` — a `LineStrip` (1 px) and instanced 7-px screen-space squares, depth-tested (`GreaterEqual`) without depth writes, colours linear (line and keys orange-yellow, highlight blue). Uploaded relative to the mesh origin when it or the origin changes. The app sets it only for the screen |
 
 ### Water in the preview (`water`, M13)
