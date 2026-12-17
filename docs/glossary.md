@@ -186,6 +186,8 @@
 | **Recent projects** | The list of recently opened or saved projects in `app.ron` that the Home screen shows (`recent::Recents`, M9). |
 | **Canvas** | A project's image size in pixels (`[canvas]`, M9), changed from the header's canvas chip; replaces the output resolution. Video canvases have even sides. |
 | **Workspace** | The layout for the open project, one per mode (M9, Planned). |
+| **Preview samples** | The few samples per pixel the viewport's path tracer renders once the camera stops (Render › Preview, 16 by default), before Render asks for the full target (ADR 0056). |
+| **Full render** | The viewport's path tracer going on past the preview samples to the target for the current view, after the Render button; any view change ends it (ADR 0056). |
 | **Preview scale** | The fraction of the canvas (25 / 50 / 100 %) the viewport's engines render at (M9 task 6); replaces Render size. |
 | **View** | A saved camera position in an Image project, shown in the left panel (M9 task 8), with a small picture (M21 task 2). |
 | **Template** | A project's settings saved under a name (File › Save as Template…, M21 task 3) as a project folder in the settings folder's `templates/`; the New Project dialog's Start from lists them. |

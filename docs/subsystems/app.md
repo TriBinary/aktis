@@ -1254,12 +1254,20 @@ with the reason. Builds without the feature skip it.
   | Selected engine | While the camera moves or the key just changed | Once the key is stable |
   |---|---|---|
   | Preview, or a one-shot engine | Render when the key changed, else reuse the image | Same |
-  | Progressive (Path Tracer) | Show the **preview** instead (less GPU load); the accumulation is left alone | `reset()` if the accumulation belongs to another key, then one `render` pass per frame and a repaint request until `Progress::is_done()` |
+  | Progressive (Path Tracer) | Show the **preview** instead (less GPU load); the accumulation is left alone | `reset()` if the accumulation belongs to another key, then `render` each frame (as much as fits the frame budget) and a repaint request until the **preview samples** are reached, or, after **Render**, `Progress::is_done()` (ADR 0056) |
   | Real-time with warm-up (Shader Pack) | Render every frame the key changes (`reset()` each time); never the preview | Render until the warm-up is done, then reuse the image; Pause doesn't apply |
   | Progressive, paused | Preview, as above | Its image stays and gets no samples, no repaint requests; if the view changed since that image, the preview is shown until Resume |
 
   "Moves" means W/A/S/D/Space/Shift held or a right-drag look in progress. Returning to the
-  exact same view keeps the accumulation. A render error forgets the current images, so the
+  exact same view keeps the accumulation.
+- **Preview samples and Render** (ADR 0056). `Scheduler::preview_spp` (from Render ›
+  Preview) caps a progressive engine through `RenderEngine::set_sample_limit`, set before
+  every render. `start_full_render` (the panel's Render) records the current key. While
+  the key stays equal apart from post settings, the limit is lifted and the engine goes
+  on to its target. Any other key change, or `invalidate` (a settings change, an engine
+  switch, Preview scale), ends the full render. `Shown::full` says which applies;
+  `Scheduler::limited` lowers the target the plan and `wants_redraw` see. The overlay
+  shows "Path Tracer · Preview 12 / 16 spp" before Render. Render jobs clear the limit. A render error forgets the current images, so the
   next frame starts over.
 - The shown engine's `EngineOutput` view is registered once with egui-wgpu
   (`register_native_texture`, nearest filtering, 1:1 pixels) and re-pointed with
@@ -1334,19 +1342,21 @@ with the reason. Builds without the feature skip it.
   | View | Path traced / Albedo (debug) / Normal map (debug) / Specular map (debug) / Albedo AOV (denoiser) / Normal AOV (denoiser); changing it starts over. The map views show the LabPBR texels as stored; the AOV views show the denoiser features and accumulate up to Samples like the path view, with the progress bar (see `path-tracer.md`) |
   | Exposure | −6…+6 EV (`scene.camera.exposure`); starts over (scene change). On the Inspector's Post tab since M9 task 7 |
   | Samples | Target spp, 1–4096 on the slider (typed values up to 1 048 576); raising it continues the current image, lowering it below the current count finishes it |
+  | Preview | Samples rendered after the camera stops, until Render (ADR 0056); default 16, 1–1 048 576 typed; tooltip "Samples after the camera stops". At or above Samples, the image goes straight to the target |
   | Bounces | 0–16 on the slider (up to 32 typed); changing it starts over |
   | PBR materials | On by default: the path view uses the packs' LabPBR maps (normal maps, specular, metals, emission). Off renders like a world without maps. Switching starts over, without a reload. Disabled (hover says why) when the loaded packs have no maps; the map debug views show the maps either way |
   | Lights | None / One / Block / All (M14 task 5): shadow rays to glowing blocks per point (path view only); starts over |
   | Light cell | 2–32 blocks (M14 task 4): the light grid's cell; disabled with Lights None; starts over |
   | Sun | Fast / Importance / High (M14 task 6): how the sun and moon are sampled; High gives caustics through water and refractive glass; starts over |
   | Tint cap | 1–3 (M14 task 2): the transmissivity cap; above 1 tinted glass lets more light through; starts over |
-  | Progress bar | "37 / 256 spp · 4.2 s · 113 ms/spp" (· paused). Time counts only frames that added a sample (paused, idle and preview frames don't count) |
+  | Progress bar | "37 / 256 spp · 4.2 s · 113 ms/spp" (· paused); before Render "Preview · 12 / 16 spp" and the bar fills to the preview samples. Time counts the frames that traced (a pass can span several frames) or added a sample (paused, idle and preview frames don't count) |
+  | Render | Primary button, shown until Render is pressed (and only while Preview is below Samples): renders the current view to the full samples (also resumes). Moving the camera or changing the scene goes back to the preview |
   | Pause / Resume | Stops / continues adding samples (disabled once finished) |
   | Restart | Discards the samples and starts again (also resumes) |
-  | Continue ×2 | Once finished: doubles the target and keeps refining the same image |
+  | Continue ×2 | Once the full render is finished: doubles the target and keeps refining the same image |
   | Shutter | Video projects only (M11 task 8): motion blur's shutter angle, 0–360° (`[output] shutter_angle`, default 180°, not keyed; 0 = off). The viewport shows the blur at the playhead as renders will: `playback::shutter` builds the camera snapshots for `FrameKey::shutter`, so a change restarts the accumulation; a still camera looks exactly as without |
 
-  View, Samples, Bounces, PBR materials, Lights, Light cell, Sun and Tint cap are saved (`path_tracer`; the M14 four also in the project's `[engine]` and in queued jobs); the overlay adds "(paused)".
+  View, Samples, Preview, Bounces, PBR materials, Lights, Light cell, Sun and Tint cap are saved (`path_tracer`; Preview as `preview_spp`, app only; the M14 four also in the project's `[engine]` and in queued jobs); the overlay adds "(paused)".
 - Denoise controls (path view only; hidden in builds made with `--no-default-features`;
   `denoising` module, ADR 0011):
 

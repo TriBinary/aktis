@@ -14,6 +14,12 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Path tracer: once the camera stops, the viewport renders a quick preview (Render ›
+  Preview, 16 spp by default) and stops. The new **Render** button renders the full
+  samples for that view; moving the camera or changing the scene goes back to the preview.
+- Path tracer: the app stays responsive while rendering. A slow pass is spread over
+  several frames, and no new work is queued while the GPU is still busy, so Pause, clicks
+  and camera moves take effect at once.
 - Orthographic camera controls work like a map: W/A/S/D slide over the ground, scroll
   zooms towards the cursor, right-drag orbits round the middle of the view and
   middle-drag pans, so the view no longer drifts off the world.

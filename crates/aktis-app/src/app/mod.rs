@@ -483,6 +483,9 @@ pub struct AktisApp {
     export_status: Option<Result<PathBuf, String>>,
     /// The path tracer is paused (keeps its image, adds no samples).
     pt_paused: bool,
+    /// Samples the viewport's path tracer renders after the camera stops, until Render (ADR
+    /// 0056).
+    pt_preview_spp: u32,
     /// Render time of the path tracer's current image.
     pt_clock: ProgressClock,
     /// Denoise settings (shown only in builds with OIDN).
@@ -713,6 +716,7 @@ impl AktisApp {
             sky_map_loaded: None,
             export_status: None,
             pt_paused: false,
+            pt_preview_spp: saved.path_tracer.preview_spp(),
             pt_clock: ProgressClock::default(),
             denoise_settings: saved.denoise,
             snapshot_every: 0,
@@ -1055,7 +1059,8 @@ impl eframe::App for AktisApp {
                 Some((_, before)) if self.engine == EngineChoice::ShaderPack => *before,
                 _ => self.engine,
             },
-            path_tracer: SavedPtSettings::from_settings(&self.session.path_tracer.settings),
+            path_tracer: SavedPtSettings::from_settings(&self.session.path_tracer.settings)
+                .with_preview_spp(self.pt_preview_spp),
             denoise: self.denoise_settings,
             shader_packs: self.shader_pack_choices.clone(),
             timeline: self.timeline.clone(),

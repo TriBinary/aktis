@@ -310,15 +310,25 @@ impl AktisApp {
             let progress = self.session.path_tracer.progress();
             let has_maps = self.session.path_tracer.has_pbr_maps();
             let spp_before = self.session.path_tracer.settings.target_spp;
+            let mut preview = pt_panel::Preview {
+                spp: self.pt_preview_spp,
+                full: self.session.viewport.is_full_render(),
+            };
             let action = pt_panel::ui(
                 ui,
                 &mut self.session.path_tracer.settings,
                 has_maps,
                 &mut self.pt_paused,
+                &mut preview,
                 progress,
                 &self.pt_clock,
             );
+            self.pt_preview_spp = preview.spp;
             changed |= action.invalidate;
+            if action.render {
+                self.session.viewport.start_full_render();
+                ui.ctx().request_repaint();
+            }
             // Samples auto-key while `engine.spp` is animated (M20 task 3).
             let spp = self.session.path_tracer.settings.target_spp;
             if spp != spp_before

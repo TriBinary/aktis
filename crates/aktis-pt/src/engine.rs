@@ -39,7 +39,7 @@ use crate::lights::{Emitter, LightSet};
 use crate::materials::{GpuMaterial, MaterialMap};
 use crate::passes::{PASS_LAYERS, Show};
 use crate::sky::{SkyCache, SkyModel};
-use crate::timer::{PassTimer, next_pass_count};
+use crate::timer::{MAX_PASSES_PER_FRAME, PassTimer, next_pass_count};
 use crate::{LightMode, PathTracerSettings, PtView};
 
 /// Format of the output texture: sRGB-encoded values in a non-sRGB format (storage textures
@@ -64,6 +64,10 @@ use crate::tiles::{
 /// its own, so no single GPU submission runs long enough to trip a driver watchdog (Windows
 /// TDR, ~2 s) on slow GPUs or large images.
 pub const MAX_PIXELS_PER_DISPATCH: u32 = 1 << 19;
+/// Most pixels of one band under a frame budget ([`PathTracer::set_frame_budget`]): small,
+/// so the budget can stop part-way through a pass and a slow pass spans several frames
+/// instead of holding up the UI (ADR 0056).
+pub const BUDGET_PIXELS_PER_BAND: u32 = 1 << 16;
 /// Bytes of one band's uniform (`Band` in the shader).
 const BAND_BYTES: u64 = 16;
 /// Texels per row of the per-quad info texture (binding 21, `QUAD_INFO_WIDTH` in the
@@ -75,8 +79,40 @@ const MATERIAL_SLOTS: usize = aktis_scene::material::MAX_MATERIALS + 1;
 /// Rows per band for an image `width` pixels wide: as many as fit in
 /// [`MAX_PIXELS_PER_DISPATCH`], a multiple of the workgroup height, at least one workgroup.
 pub fn band_rows(width: u32) -> u32 {
-    let rows = MAX_PIXELS_PER_DISPATCH / width.max(1);
+    band_rows_within(width, MAX_PIXELS_PER_DISPATCH)
+}
+
+/// Rows per band for an image `width` pixels wide with at most `pixels` pixels per band (a
+/// multiple of the workgroup height, at least one workgroup).
+fn band_rows_within(width: u32, pixels: u32) -> u32 {
+    let rows = pixels / width.max(1);
     (rows / WORKGROUP * WORKGROUP).max(WORKGROUP)
+}
+
+/// The per-band uniform for `size` split into bands of `rows` rows: the buffer, the stride
+/// between bands and the band count.
+fn make_bands(gpu: &GpuContext, size: (u32, u32), rows: u32) -> (wgpu::Buffer, u32, u32) {
+    let band_count = size.1.div_ceil(rows);
+    let band_stride = gpu
+        .device
+        .limits()
+        .min_uniform_buffer_offset_alignment
+        .max(BAND_BYTES as u32);
+    let mut band_data = vec![0u8; (band_stride * band_count) as usize];
+    for b in 0..band_count {
+        let first = b * rows;
+        let end = (first + rows).min(size.1);
+        let at = (b * band_stride) as usize;
+        band_data[at..at + 8].copy_from_slice(bytemuck::cast_slice(&[first, end]));
+    }
+    let bands = gpu
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("aktis path tracer bands"),
+            contents: &band_data,
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+    (bands, band_stride, band_count)
 }
 
 /// GPU memory of the uploaded world.
@@ -459,10 +495,19 @@ pub struct PathTracer {
     drawn_show: Show,
     /// GPU time per frame for passes (`None`: one pass per `render`; M15 task 8).
     frame_budget: Option<std::time::Duration>,
-    /// Passes the next `render` traces under the budget.
-    passes_per_frame: u32,
+    /// Bands the next `render` traces under the budget.
+    bands_per_frame: u32,
     /// GPU time per pass from the last measured batch.
     pass_time: Option<std::time::Duration>,
+    /// The band the current pass goes on from (0: at a pass boundary). Only a frame budget
+    /// stops part-way through a pass (ADR 0056).
+    next_band: u32,
+    /// Set while the last budgeted `render`'s work is on the GPU; cleared by the queue's
+    /// work-done callback. A budgeted `render` traces nothing while it is set, so work never
+    /// piles up behind the UI (ADR 0056).
+    in_flight: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Samples to stop at for now ([`RenderEngine::set_sample_limit`]).
+    sample_limit: Option<u32>,
     /// Measures batches of passes for the budget.
     timer: PassTimer,
     /// The moon's phase textures ([`PathTracer::set_moon_phases`]) and their generation.
@@ -944,8 +989,11 @@ impl PathTracer {
             look: Look::default(),
             drawn_show: Show::Image,
             frame_budget: None,
-            passes_per_frame: 1,
+            bands_per_frame: 1,
             pass_time: None,
+            next_band: 0,
+            in_flight: Default::default(),
+            sample_limit: None,
             timer: PassTimer::new(gpu),
             moon_phases: (None, 0),
             moon_texture: {
@@ -1939,13 +1987,13 @@ impl PathTracer {
     }
 
     /// GPU time each [`RenderEngine::render`] may spend on passes (M15 task 8): with a
-    /// budget it traces as many passes as fit (measured, at least 1, ramping up); `None`
-    /// (the default) traces one pass per call, as render jobs need.
+    /// budget it traces as many bands of rows as fit (measured, at least one band, ramping
+    /// up), so a pass may span several calls, and traces nothing while the last call's work
+    /// is still on the GPU (ADR 0056); `None` (the default) traces one whole pass per call,
+    /// as render jobs need.
     pub fn set_frame_budget(&mut self, budget: Option<std::time::Duration>) {
         self.frame_budget = budget;
-        if budget.is_none() {
-            self.passes_per_frame = 1;
-        }
+        self.bands_per_frame = 1;
     }
 
     /// The budget set with [`Self::set_frame_budget`].
@@ -1953,9 +2001,26 @@ impl PathTracer {
         self.frame_budget
     }
 
-    /// Passes the next `render` traces (1 without a budget).
-    pub fn passes_per_frame(&self) -> u32 {
-        self.passes_per_frame
+    /// Bands of rows the next `render` traces under a budget (a pass is
+    /// [`Self::bands_per_pass`] bands; 1 without a budget, which traces whole passes).
+    pub fn bands_per_frame(&self) -> u32 {
+        self.bands_per_frame
+    }
+
+    /// Bands one pass is split into at the current size (1 before the first render).
+    pub fn bands_per_pass(&self) -> u32 {
+        self.target.as_ref().map_or(1, |t| t.band_count)
+    }
+
+    /// Whether the last budgeted `render`'s work is still running on the GPU (polls the
+    /// device without blocking).
+    fn gpu_busy(&self, gpu: &GpuContext) -> bool {
+        use std::sync::atomic::Ordering;
+        if !self.in_flight.load(Ordering::Acquire) {
+            return false;
+        }
+        let _ = gpu.device.poll(wgpu::PollType::Poll);
+        self.in_flight.load(Ordering::Acquire)
     }
 
     /// GPU time per pass from the last measured batch (under a frame budget).
@@ -1968,18 +2033,27 @@ impl PathTracer {
         self.timer.uses_timestamps()
     }
 
-    /// The passes this `render` traces: under a budget, updated from the last measured
-    /// batch; never more than the samples left.
-    fn passes_this_call(&mut self, gpu: &GpuContext) -> u32 {
+    /// The bands this `render` traces: without a budget the rest of the pass (a whole
+    /// pass); under a budget, as many as fit (updated from the last measured batch), never
+    /// more than the samples left up to the limit, and at least one.
+    fn bands_this_call(&mut self, gpu: &GpuContext, band_count: u32) -> u32 {
         let Some(budget) = self.frame_budget else {
-            return 1;
+            return band_count - self.next_band.min(band_count - 1);
         };
-        if let Some((time, passes)) = self.timer.poll(gpu) {
-            self.pass_time = Some(time / passes.max(1));
-            self.passes_per_frame = next_pass_count(budget, time, passes, self.passes_per_frame);
+        if let Some((time, bands)) = self.timer.poll(gpu) {
+            self.pass_time = Some(time / bands.max(1) * band_count);
+            self.bands_per_frame = next_pass_count(
+                budget,
+                time,
+                bands,
+                self.bands_per_frame,
+                MAX_PASSES_PER_FRAME.saturating_mul(band_count),
+            );
         }
-        let left = self.target_samples().saturating_sub(self.samples).max(1);
-        self.passes_per_frame.min(left)
+        let left = u64::from(self.sample_cap().saturating_sub(self.samples))
+            * u64::from(band_count)
+            - u64::from(self.next_band).min(u64::from(band_count));
+        (u64::from(self.bands_per_frame).min(left.max(1))) as u32
     }
 
     /// Tonemaps `image` (`layers` `vec4` per pixel, the first rgb sum and count; with pass
@@ -2095,6 +2169,7 @@ impl PathTracer {
 
     fn restart(&mut self) {
         self.samples = 0;
+        self.next_band = 0;
         self.converged = None;
         self.counting = None;
         self.count_due = false;
@@ -2109,6 +2184,13 @@ impl PathTracer {
         } else {
             1
         }
+    }
+
+    /// Samples to trace for now: the target, or the sample limit when it is lower.
+    fn sample_cap(&self) -> u32 {
+        self.target_samples()
+            .min(self.sample_limit.unwrap_or(u32::MAX))
+            .max(1)
     }
 
     /// Accumulation layers the settings ask for in the path view: [`PASS_LAYERS`] with
@@ -2249,9 +2331,28 @@ impl PathTracer {
     ) -> Result<(), RenderError> {
         let size = (size.0.max(1), size.1.max(1));
         let records_depth = self.depth_feature && self.settings.view == PtView::Path;
-        if self.target.as_ref().is_some_and(|t| {
-            t.size == size && t.layers == layers && t.records_depth == records_depth
-        }) {
+        let rows = band_rows_within(
+            size.0,
+            if self.frame_budget.is_some() {
+                BUDGET_PIXELS_PER_BAND
+            } else {
+                MAX_PIXELS_PER_DISPATCH
+            },
+        );
+        if let Some(t) = self
+            .target
+            .as_mut()
+            .filter(|t| t.size == size && t.layers == layers && t.records_depth == records_depth)
+        {
+            if t.band_rows != rows {
+                // The budget was set or cleared: new bands. A pass part-way through can't go
+                // on in other bands, so the image starts over then.
+                (t.bands, t.band_stride, t.band_count) = make_bands(gpu, size, rows);
+                t.band_rows = rows;
+                if self.next_band > 0 {
+                    self.restart();
+                }
+            }
             return Ok(());
         }
         let limits = gpu.device.limits();
@@ -2325,26 +2426,8 @@ impl PathTracer {
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        // Band offsets never change for a size: write them once.
-        let rows = band_rows(size.0);
-        let band_count = size.1.div_ceil(rows);
-        let band_stride = limits
-            .min_uniform_buffer_offset_alignment
-            .max(BAND_BYTES as u32);
-        let mut band_data = vec![0u8; (band_stride * band_count) as usize];
-        for b in 0..band_count {
-            let first = b * rows;
-            let end = (first + rows).min(size.1);
-            let at = (b * band_stride) as usize;
-            band_data[at..at + 8].copy_from_slice(bytemuck::cast_slice(&[first, end]));
-        }
-        let bands = gpu
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("aktis path tracer bands"),
-                contents: &band_data,
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
+        // Band offsets never change for a size (and budget): write them once.
+        let (bands, band_stride, band_count) = make_bands(gpu, size, rows);
         self.generations += 1;
         self.restart();
         self.target = Some(Target {
@@ -2570,6 +2653,11 @@ impl RenderEngine for PathTracer {
     }
 
     fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
+        // Under a frame budget, add nothing while the last call's work is still running:
+        // queued work would delay every UI frame behind it (ADR 0056).
+        if self.frame_budget.is_some() && self.gpu_busy(gpu) {
+            return Ok(());
+        }
         let image = (input.resolution.0.max(1), input.resolution.1.max(1));
         let tile = self
             .tile
@@ -2596,7 +2684,12 @@ impl RenderEngine for PathTracer {
             self.restart();
         }
         self.ensure_target(gpu, tile.size(), self.wanted_layers())?;
-        let passes = self.passes_this_call(gpu);
+        let band_count = self
+            .target
+            .as_ref()
+            .expect("target just created")
+            .band_count;
+        let bands = self.bands_this_call(gpu, band_count);
         let shaped_lens = input.scene.camera.aperture > 0.0
             && self.prepare_lens(gpu, input.scene.camera.aperture_shape);
         let model = SkyModel::with_cache(input.scene, &mut self.sky_cache);
@@ -2923,48 +3016,80 @@ impl RenderEngine for PathTracer {
             ],
         });
         // Under a frame budget, time this batch unless a measurement is in flight.
-        let measuring = self.frame_budget.is_some() && self.timer.begin();
-        let band_count = target.band_count;
-        for p in 0..passes {
-            // Each pass has its own sample index (the random seed): the uniform is written
-            // before each pass's submissions.
-            frame.size[2] = self.samples + p;
-            gpu.queue
-                .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
-            // One submission per band of rows (see MAX_PIXELS_PER_DISPATCH).
-            for band in 0..band_count {
-                let mut encoder =
-                    gpu.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("aktis path tracer band"),
-                        });
-                {
-                    let first = p == 0 && band == 0;
-                    let last = p + 1 == passes && band + 1 == band_count;
-                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: Some("aktis path tracer trace"),
-                        timestamp_writes: if measuring {
-                            self.timer.writes(first, last)
-                        } else {
-                            None
-                        },
-                    });
-                    pass.set_pipeline(&self.pipeline);
-                    pass.set_bind_group(0, &bind_group, &[band * target.band_stride]);
-                    pass.dispatch_workgroups(
-                        target.size.0.div_ceil(WORKGROUP),
-                        target.band_rows.div_ceil(WORKGROUP),
-                        1,
-                    );
+        let budgeted = self.frame_budget.is_some();
+        let measuring = budgeted && self.timer.begin();
+        let mut band = self.next_band.min(band_count - 1);
+        let mut done_passes = 0;
+        let mut encoder: Option<wgpu::CommandEncoder> = None;
+        for i in 0..bands {
+            if i == 0 || band == 0 {
+                // Each pass has its own sample index (the random seed). The uniform is
+                // written before the pass's submissions: what's recorded for the last pass
+                // goes in first, as a queue write lands before the next submission.
+                if let Some(e) = encoder.take() {
+                    gpu.queue.submit([e.finish()]);
                 }
-                gpu.queue.submit([encoder.finish()]);
+                frame.size[2] = self.samples + done_passes;
+                gpu.queue
+                    .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
+            }
+            let e = encoder.get_or_insert_with(|| {
+                gpu.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("aktis path tracer band"),
+                    })
+            });
+            {
+                let first = i == 0;
+                let last = i + 1 == bands;
+                let mut pass = e.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("aktis path tracer trace"),
+                    timestamp_writes: if measuring {
+                        self.timer.writes(first, last)
+                    } else {
+                        None
+                    },
+                });
+                pass.set_pipeline(&self.pipeline);
+                pass.set_bind_group(0, &bind_group, &[band * target.band_stride]);
+                pass.dispatch_workgroups(
+                    target.size.0.div_ceil(WORKGROUP),
+                    target.band_rows.div_ceil(WORKGROUP),
+                    1,
+                );
+            }
+            // Without a budget, one submission per band of rows (see
+            // MAX_PIXELS_PER_DISPATCH); under one, a call's bands of a pass go in one
+            // submission (the budget keeps it short).
+            if !budgeted && let Some(e) = encoder.take() {
+                gpu.queue.submit([e.finish()]);
+            }
+            band += 1;
+            if band == band_count {
+                band = 0;
+                done_passes += 1;
             }
         }
-        if measuring {
-            self.timer.end(gpu, passes);
+        if let Some(e) = encoder.take() {
+            gpu.queue.submit([e.finish()]);
         }
+        if measuring {
+            self.timer.end(gpu, bands);
+        }
+        if budgeted {
+            use std::sync::atomic::Ordering;
+            self.in_flight.store(true, Ordering::Release);
+            let flag = self.in_flight.clone();
+            gpu.queue
+                .on_submitted_work_done(move || flag.store(false, Ordering::Release));
+        }
+        self.next_band = band;
+        let passes = done_passes;
         let before = self.samples;
         self.samples = (self.samples + passes).min(self.target_samples());
+        if self.samples >= self.target_samples() {
+            self.next_band = 0;
+        }
         self.shown = Shown::Raw;
         // Adaptive sampling: count the pixels done every CHECK_EVERY passes, from a
         // read-back that doesn't block (M21 task 11): the count lags a pass or two.
@@ -3020,6 +3145,10 @@ impl RenderEngine for PathTracer {
         }
         self.look = look;
         self.drawn_show = show;
+    }
+
+    fn set_sample_limit(&mut self, limit: Option<u32>) {
+        self.sample_limit = limit;
     }
 
     fn progress(&self) -> Option<Progress> {

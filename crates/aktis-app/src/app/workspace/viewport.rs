@@ -303,9 +303,11 @@ impl AktisApp {
                 EngineChoice::ShaderPack => None,
             },
             paused: self.pt_paused,
+            preview_spp: Some(self.pt_preview_spp),
         };
         let mut shown_source = Source::Preview;
         let mut shown_progress = None;
+        let mut shown_full = true;
         let mut shown_warm_up = None;
         let key = FrameKey {
             scene: shown_scene,
@@ -338,9 +340,13 @@ impl AktisApp {
                 shown_source = shown.source;
                 shown_progress = shown.progress;
                 shown_warm_up = shown.warm_up;
+                shown_full = shown.full;
                 if self.engine == EngineChoice::PathTracer {
-                    self.pt_clock
-                        .update(shown.progress, std::time::Duration::from_secs_f32(raw_dt));
+                    self.pt_clock.update(
+                        shown.progress,
+                        shown.rendered_active,
+                        std::time::Duration::from_secs_f32(raw_dt),
+                    );
                 }
                 if let Some(id) = shown.texture {
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
@@ -409,9 +415,27 @@ impl AktisApp {
                     (Source::Active, Some(p)) if p.target > 1 => fill(
                         tr().engine_samples_spp,
                         &[
-                            ("engine", &self.session.path_tracer.name()),
+                            (
+                                "engine",
+                                &if shown_full || self.pt_preview_spp >= p.target {
+                                    self.session.path_tracer.name().to_owned()
+                                } else {
+                                    format!(
+                                        "{} · {}",
+                                        self.session.path_tracer.name(),
+                                        tr().preview
+                                    )
+                                },
+                            ),
                             ("samples", &p.samples),
-                            ("target", &p.target),
+                            (
+                                "target",
+                                &if shown_full {
+                                    p.target
+                                } else {
+                                    p.target.min(self.pt_preview_spp)
+                                },
+                            ),
                             (
                                 "done",
                                 &(p.converged

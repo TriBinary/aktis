@@ -80,6 +80,8 @@ geometry (`mesh/special_item.rs`), and statue blocks and items share the golem's
   `apply_post(gpu, scene)` (M15) redraws the output after a change that
   `Scene::eq_except_post` ignores (default: nothing; the path tracer re-runs its display or
   denoise pass with the new curve, keeping its samples).
+  `set_sample_limit(Option<u32>)` (ADR 0056) makes a progressive engine stop at fewer
+  samples than its target for now (the viewport's preview samples); others ignore it.
 
   | Kind | `progress()` | `render` adds | Caller |
   |---|---|---|---|
