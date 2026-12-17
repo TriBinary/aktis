@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 pub const SPP_RANGE: (u32, u32) = (1, 1 << 20);
 /// Allowed bounce counts.
 pub const BOUNCE_RANGE: (u32, u32) = (0, 32);
+/// Samples the viewport renders after the camera stops, until Render (ADR 0056).
+pub const DEFAULT_PREVIEW_SPP: u32 = 16;
 
 /// The view, as saved (aktis-pt doesn't depend on serde).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +149,8 @@ pub struct SavedPtSettings {
     target_spp: u32,
     max_bounces: u32,
     pbr: bool,
+    /// The viewport's preview samples (ADR 0056).
+    preview_spp: u32,
     #[serde(flatten)]
     lighting: Lighting,
 }
@@ -172,8 +176,22 @@ impl SavedPtSettings {
             target_spp: s.target_spp,
             max_bounces: s.max_bounces,
             pbr: s.pbr,
+            preview_spp: DEFAULT_PREVIEW_SPP,
             lighting: Lighting::of(s),
         }
+    }
+
+    /// The same with the viewport's preview samples.
+    pub fn with_preview_spp(self, preview_spp: u32) -> Self {
+        Self {
+            preview_spp,
+            ..self
+        }
+    }
+
+    /// The viewport's preview samples, clamped like the target.
+    pub fn preview_spp(&self) -> u32 {
+        self.preview_spp.clamp(SPP_RANGE.0, SPP_RANGE.1)
     }
 
     /// Engine settings, with out-of-range values (hand-edited or old files) clamped.
@@ -197,8 +215,9 @@ impl SavedPtSettings {
     }
 }
 
-/// Render time of the current accumulation: the sum of frame times of frames that added a
-/// sample, so time spent paused, idle or showing the preview doesn't count.
+/// Render time of the current accumulation: the sum of frame times of frames that traced
+/// (a pass may span several frames under the viewport's budget), so time spent paused, idle
+/// or showing the preview doesn't count.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct ProgressClock {
     elapsed: Duration,
@@ -207,13 +226,14 @@ pub struct ProgressClock {
 
 impl ProgressClock {
     /// Records one frame that took `dt`, after which the engine reports `progress`.
-    pub fn update(&mut self, progress: Option<Progress>, dt: Duration) {
+    /// `traced`: the engine was rendered this frame (it may not have finished a pass yet).
+    pub fn update(&mut self, progress: Option<Progress>, traced: bool, dt: Duration) {
         let Some(p) = progress else { return };
         if p.samples < self.samples || (p.samples == 1 && self.samples != 1) {
             // Reset: a new accumulation started (its first pass is this frame, if any).
             self.elapsed = Duration::ZERO;
         }
-        if p.samples > self.samples || (p.samples == 1 && self.samples != 1) {
+        if traced || p.samples > self.samples || (p.samples == 1 && self.samples != 1) {
             self.elapsed += dt;
         }
         self.samples = p.samples;
@@ -269,6 +289,8 @@ pub struct PanelAction {
     pub invalidate: bool,
     /// Restart the accumulation now (reset the engine).
     pub restart: bool,
+    /// Start the full render (the viewport goes on past the preview's samples).
+    pub render: bool,
 }
 
 /// Label of a view in the UI.
@@ -303,6 +325,15 @@ pub fn pbr_hover_text(has_maps: bool) -> &'static str {
     }
 }
 
+/// The viewport's render mode for the panel (ADR 0056).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Preview {
+    /// Samples rendered after the camera stops (edited here).
+    pub spp: u32,
+    /// The full render is on.
+    pub full: bool,
+}
+
 /// Draws the path tracer's settings and controls. `has_maps`: the loaded world has LabPBR
 /// maps. `progress` is the engine's current progress (if it has rendered).
 pub fn ui(
@@ -310,6 +341,7 @@ pub fn ui(
     settings: &mut PathTracerSettings,
     has_maps: bool,
     paused: &mut bool,
+    preview: &mut Preview,
     progress: Option<Progress>,
     clock: &ProgressClock,
 ) -> PanelAction {
@@ -346,6 +378,15 @@ pub fn ui(
             .on_hover_text(tr().per_pixel)
         });
     });
+    theme::row(ui, tr().preview, |ui| {
+        ui.add_enabled(
+            settings.view.is_progressive(),
+            egui::DragValue::new(&mut preview.spp)
+                .range(SPP_RANGE.0..=SPP_RANGE.1)
+                .suffix(tr().sp_spp_2),
+        )
+        .on_hover_text(tr().samples_after_the_camera_stops)
+    });
     theme::row(ui, tr().bounces, |ui| {
         ui.add_enabled_ui(path, |ui| {
             theme::slider(
@@ -371,12 +412,29 @@ pub fn ui(
     settings.target_spp = settings.target_spp.clamp(SPP_RANGE.0, SPP_RANGE.1);
     settings.max_bounces = settings.max_bounces.clamp(BOUNCE_RANGE.0, BOUNCE_RANGE.1);
 
-    if let Some(p) = progress.filter(|_| settings.view.is_progressive()) {
+    if let Some(full) = progress.filter(|_| settings.view.is_progressive()) {
+        // Before Render the image stops at the preview's samples.
+        let previewing = !preview.full && preview.spp < full.target;
+        let p = if previewing {
+            Progress {
+                target: preview.spp,
+                ..full
+            }
+        } else {
+            full
+        };
         let fraction = match p.converged {
             Some(c) => c.fraction().max(p.samples as f32 / p.target.max(1) as f32),
             None => p.samples as f32 / p.target.max(1) as f32,
         };
-        let mut text = progress_text(p, clock);
+        let mut text = if previewing {
+            fill(
+                tr().preview_spp_text,
+                &[("samples", &p.samples), ("target", &p.target)],
+            )
+        } else {
+            progress_text(p, clock)
+        };
         if *paused {
             text += tr().sp_paused_2;
         }
@@ -388,6 +446,15 @@ pub fn ui(
                 .corner_radius(0.0),
         );
         ui.label(theme::num(text).color(theme::DIM));
+        if previewing
+            && ui
+                .add(theme::primary(tr().render))
+                .on_hover_text(tr().render_to_the_full_samples)
+                .clicked()
+        {
+            action.render = true;
+            *paused = false;
+        }
         ui.horizontal(|ui| {
             let label = if *paused { tr().resume } else { tr().pause };
             if ui
@@ -401,7 +468,7 @@ pub fn ui(
                 *paused = false;
             }
             if ui
-                .add_enabled(p.is_done(), egui::Button::new("×2"))
+                .add_enabled(!previewing && p.is_done(), egui::Button::new("×2"))
                 .on_hover_text(tr().double_the_samples)
                 .clicked()
             {
@@ -543,6 +610,7 @@ mod tests {
             target_spp: 0,
             max_bounces: 1000,
             pbr: true,
+            preview_spp: 0,
             lighting: Lighting {
                 light_cell: 1,
                 tint_cap: f32::NAN,
@@ -553,6 +621,7 @@ mod tests {
         };
         let c = wild.to_settings();
         assert_eq!((c.target_spp, c.max_bounces), (1, BOUNCE_RANGE.1));
+        assert_eq!(wild.preview_spp(), 1);
         assert_eq!((c.light_cell, c.transmissivity_cap), (2, 1.0));
         assert!(c.adaptive);
         assert_eq!(c.noise, *aktis_pt::adaptive::NOISE_RANGE.end());
@@ -595,24 +664,38 @@ mod tests {
     fn clock_counts_only_frames_that_add_samples() {
         let ms = Duration::from_millis;
         let mut c = ProgressClock::default();
-        c.update(progress(1), ms(10));
-        c.update(progress(2), ms(10));
+        c.update(progress(1), false, ms(10));
+        c.update(progress(2), false, ms(10));
         // Paused / finished / preview: no new samples, no time.
-        c.update(progress(2), ms(500));
-        c.update(progress(3), ms(10));
+        c.update(progress(2), false, ms(500));
+        c.update(progress(3), false, ms(10));
         assert_eq!(c.elapsed(), ms(30));
         assert_eq!(c.per_sample(), Some(ms(10)));
         // Engine reset (camera moved): starts over with this frame's first pass.
-        c.update(progress(1), ms(7));
+        c.update(progress(1), false, ms(7));
         assert_eq!(c.elapsed(), ms(7));
         // Reset to zero without a pass yet.
-        c.update(progress(0), ms(5));
+        c.update(progress(0), false, ms(5));
         assert_eq!((c.elapsed(), c.per_sample()), (Duration::ZERO, None));
-        c.update(progress(1), ms(4));
+        c.update(progress(1), false, ms(4));
         assert_eq!(c.elapsed(), ms(4));
         // No progress (preview selected): unchanged.
-        c.update(None, ms(100));
-        assert_eq!(c.elapsed(), ms(4));
+        c.update(None, false, ms(100));
+        assert_eq!(c.elapsed(), ms(4)); // A pass spread over frames (ADR 0056): every frame that traced counts.
+        c.update(progress(1), true, ms(6));
+        c.update(progress(2), true, ms(6));
+        assert_eq!(c.elapsed(), ms(16));
+    }
+
+    #[test]
+    fn saved_preview_samples_default_and_clamp() {
+        let s = SavedPtSettings::default();
+        assert_eq!(s.preview_spp(), DEFAULT_PREVIEW_SPP);
+        assert_eq!(s.clone().with_preview_spp(0).preview_spp(), 1);
+        // Saved and read back (`app.ron`), like the other settings.
+        let saved = ron::to_string(&s.clone().with_preview_spp(4)).unwrap();
+        let back: SavedPtSettings = ron::from_str(&saved).unwrap();
+        assert_eq!(back.preview_spp(), 4);
     }
 
     #[test]
@@ -630,6 +713,7 @@ mod tests {
                 target: 256,
                 converged: None,
             }),
+            false,
             Duration::from_millis(1500),
         );
         let p = Progress {

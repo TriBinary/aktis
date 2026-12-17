@@ -46,6 +46,7 @@ Runs on **macOS (Apple Silicon)** and **Windows**.
   panels, project folders with autosave and recovery
 - English and Simplified Chinese UI; on macOS, the system menu bar and opening projects
   from Finder
+- Updates itself from signed releases, with a beta channel
 - A simple UI with sensible defaults
 
 ## Requirements

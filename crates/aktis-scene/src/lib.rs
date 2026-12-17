@@ -172,19 +172,19 @@ pub enum Projection {
     /// parallel in the image.
     Orthographic,
     /// Equidistant fisheye: the angle from the view direction grows evenly with the distance
-    /// from the image centre, [`Camera::fov_y`] across the image height. Path tracer only.
+    /// from the image centre, [`Camera::fov_y`] across the image height. Not in shader packs.
     Fisheye,
     /// Stereographic: like a fisheye but keeping shapes, stretching towards the rim.
-    /// Path tracer only.
+    /// Not in shader packs.
     Stereographic,
-    /// A full 360° × 180° panorama (equirectangular), for a 2:1 canvas. Path tracer only.
+    /// A full 360° × 180° panorama (equirectangular), for a 2:1 canvas. Not in shader packs.
     Equirectangular,
     /// 360° across, perspective up and down ([`Camera::fov_y`]): a cylinder round the
-    /// camera. Path tracer only.
+    /// camera. Not in shader packs.
     PanoramicSlot,
     /// Omni-directional stereo, left eye: a 360° panorama whose rays start
     /// [`Camera::eye_separation`] / 2 to the left of the camera, turning with the view
-    /// direction, for VR headsets. For a 2:1 canvas. Path tracer only.
+    /// direction, for VR headsets. For a 2:1 canvas. Not in shader packs.
     OdsLeft,
     /// Omni-directional stereo, right eye.
     OdsRight,
@@ -224,7 +224,8 @@ impl Projection {
         }
     }
 
-    /// Whether the preview and shader packs can draw it; they draw the others as
+    /// Whether it is drawn with a single raster view (perspective, orthographic). The
+    /// preview draws the others through six cube faces; shader packs draw them as
     /// perspective.
     pub fn is_raster(self) -> bool {
         matches!(self, Projection::Perspective | Projection::Orthographic)

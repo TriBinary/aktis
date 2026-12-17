@@ -42,6 +42,14 @@ pub(crate) enum MenuAction {
     ReduceMotion,
     /// Edit › Language › a language.
     Lang(Lang),
+    /// Edit › Updates › Check Now (ADR 0057).
+    CheckUpdates,
+    /// Edit › Updates › Check automatically (toggles).
+    AutoUpdates,
+    /// Edit › Updates › Beta versions (toggles).
+    BetaUpdates,
+    /// Edit › Updates › Restart to Update.
+    RestartToUpdate,
     /// Window › a pane (toggles).
     Pane(Pane),
     /// Window › Reset Layout.
@@ -67,6 +75,14 @@ pub(crate) struct MenuState {
     pub reduce_motion: bool,
     /// The UI's language.
     pub lang: Lang,
+    /// This build checks for updates: Edit › Updates works.
+    pub updates: bool,
+    /// Edit › Updates › Check automatically is on.
+    pub auto_updates: bool,
+    /// Edit › Updates › Beta versions is on.
+    pub beta_updates: bool,
+    /// An update is ready: Restart to Update works.
+    pub update_ready: bool,
     /// The workspace is docked (Image, or Video › Animate): the Window menu works.
     pub docked: bool,
     /// The closable panes with their titles and whether each is open.
@@ -83,6 +99,8 @@ impl MenuState {
             Undo => self.typing || (self.workspace && self.can_undo),
             Redo => self.typing || (self.workspace && self.can_redo),
             Pane(_) | ResetLayout => self.workspace && self.docked,
+            CheckUpdates | AutoUpdates | BetaUpdates => self.updates,
+            RestartToUpdate => self.update_ready,
             New | Open | OpenFile | Save | SaveAs | ReduceMotion | Lang(_) | Quit => true,
         }
     }
@@ -185,6 +203,8 @@ mod macos {
                 let checked = match action {
                     MenuAction::ReduceMotion => state.reduce_motion,
                     MenuAction::Lang(lang) => state.lang == *lang,
+                    MenuAction::AutoUpdates => state.auto_updates,
+                    MenuAction::BetaUpdates => state.beta_updates,
                     MenuAction::Pane(pane) => {
                         state.panes.iter().any(|(p, _, open)| p == pane && *open)
                     }
@@ -260,6 +280,8 @@ mod macos {
             let undo = item(t.undo, MenuAction::Undo, cmd(Code::KeyZ));
             let redo = item(t.redo, MenuAction::Redo, cmd_shift(Code::KeyZ));
             let reset_layout = item(t.reset_layout, MenuAction::ResetLayout, None);
+            let check_now = item(t.check_now, MenuAction::CheckUpdates, None);
+            let restart = item(t.restart_to_update_2, MenuAction::RestartToUpdate, None);
 
             let mut check = |text: &str, action| {
                 let item = CheckMenuItem::new(text, true, false, None);
@@ -267,6 +289,8 @@ mod macos {
                 item
             };
             let reduce_motion = check(t.reduce_motion, MenuAction::ReduceMotion);
+            let auto_updates = check(t.check_automatically, MenuAction::AutoUpdates);
+            let beta_updates = check(t.beta_versions, MenuAction::BetaUpdates);
             let langs: Vec<CheckMenuItem> = Lang::ALL
                 .into_iter()
                 .map(|l| check(l.name(), MenuAction::Lang(l)))
@@ -296,6 +320,7 @@ mod macos {
             let file = Submenu::new(t.file, true);
             let edit = Submenu::new(t.edit, true);
             let language = Submenu::new(t.language, true);
+            let updates = Submenu::new(t.updates, true);
             let window = Submenu::new(t.window, true);
             let built = (|| -> muda::Result<()> {
                 app_menu.append_items(&[
@@ -323,7 +348,15 @@ mod macos {
                 for l in &langs {
                     language.append(l)?;
                 }
-                edit.append_items(&[&undo, &redo, &sep(), &reduce_motion, &language])?;
+                updates.append_items(&[
+                    &check_now,
+                    &sep(),
+                    &auto_updates,
+                    &beta_updates,
+                    &sep(),
+                    &restart,
+                ])?;
+                edit.append_items(&[&undo, &redo, &sep(), &reduce_motion, &language, &updates])?;
                 window.append_items(&[&minimize, &sep()])?;
                 for p in &panes {
                     window.append(p)?;
@@ -359,6 +392,9 @@ mod tests {
             MenuAction::Redo,
             MenuAction::Pane(Pane::Project),
             MenuAction::ResetLayout,
+            MenuAction::CheckUpdates,
+            MenuAction::AutoUpdates,
+            MenuAction::RestartToUpdate,
         ] {
             assert!(!home.enabled(action), "{action:?}");
         }

@@ -105,13 +105,16 @@ impl History {
         }
     }
 
-    /// Takes the fly camera's moves of the base camera (position, yaw, pitch) into the
-    /// recorded state, so they never become a step.
+    /// Takes the fly camera's moves of the base camera (position, yaw, pitch, and the
+    /// orthographic zoom's view height) into the recorded state, so they never become a
+    /// step.
     pub fn absorb_camera(&mut self, camera: &Camera) {
         let recorded = &mut self.recorded.scene.camera;
         recorded.position = camera.position;
         recorded.yaw = camera.yaw;
         recorded.pitch = camera.pitch;
+        // The orthographic scroll zoom is navigation too.
+        recorded.ortho_height = camera.ortho_height;
     }
 
     /// Whether Undo would do something (a step, or an edit not yet recorded).

@@ -7,6 +7,7 @@
 //!   and save them ([`export`]).
 
 pub mod camera;
+pub mod cube_view;
 pub mod export;
 pub mod fog;
 pub mod lod;
@@ -255,6 +256,12 @@ pub trait RenderEngine {
     /// ([`aktis_scene::Scene::post`] and the exposure) without new samples, if they changed
     /// (M15). Others ignore it (the default): they render the new look on their next frame.
     fn apply_post(&mut self, _gpu: &GpuContext, _scene: &Scene) {}
+
+    /// Progressive engines: stop adding samples at `limit` for now (fewer than the target),
+    /// or `None` to go on to the target. The viewport's preview renders a few samples this
+    /// way until the user asks for the full render (ADR 0056). Others ignore it (the
+    /// default).
+    fn set_sample_limit(&mut self, _limit: Option<u32>) {}
 
     /// Progressive engines: samples accumulated and the target. `None` (the default) marks a
     /// one-shot engine.

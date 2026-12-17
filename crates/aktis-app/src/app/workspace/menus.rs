@@ -43,6 +43,10 @@ impl AktisApp {
             can_redo,
             reduce_motion: self.reduce_motion,
             lang: crate::strings::lang(),
+            updates: self.updates.enabled(),
+            auto_updates: self.updates.prefs.check == Some(true),
+            beta_updates: self.updates.channel() == aktis_update::Channel::Beta,
+            update_ready: self.updates.ready(),
             docked: mode == ProjectMode::Image || self.video_page == VideoPage::Animate,
             panes,
         }
@@ -123,6 +127,12 @@ impl AktisApp {
                 theme::set_reduce_motion(ctx, self.reduce_motion);
             }
             MenuAction::Lang(lang) => crate::strings::set_lang(lang),
+            MenuAction::CheckUpdates => self.updates.check_now(ctx),
+            MenuAction::AutoUpdates => {
+                self.updates.set_automatic(ctx, !state.auto_updates);
+            }
+            MenuAction::BetaUpdates => self.updates.set_beta(!state.beta_updates),
+            MenuAction::RestartToUpdate => self.updates.restart(ctx),
             MenuAction::Pane(pane) => {
                 self.layouts.with(self.mode, |s| {
                     if layout::is_open(s, pane) {
@@ -220,6 +230,28 @@ impl AktisApp {
                             *c = Some(MenuAction::Lang(lang));
                         }
                     }
+                });
+                ui.add_enabled_ui(state.updates, |ui| {
+                    ui.menu_button(tr().updates, |ui| {
+                        item(ui, c, MenuAction::CheckUpdates, tr().check_now, None);
+                        ui.separator();
+                        let mut on = state.auto_updates;
+                        if ui.checkbox(&mut on, tr().check_automatically).changed() {
+                            *c = Some(MenuAction::AutoUpdates);
+                        }
+                        let mut on = state.beta_updates;
+                        if ui.checkbox(&mut on, tr().beta_versions).changed() {
+                            *c = Some(MenuAction::BetaUpdates);
+                        }
+                        ui.separator();
+                        item(
+                            ui,
+                            c,
+                            MenuAction::RestartToUpdate,
+                            tr().restart_to_update_2,
+                            None,
+                        );
+                    });
                 });
             });
             // Only the Image workspace and Video › Animate are docked.

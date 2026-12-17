@@ -26,6 +26,7 @@ use aktis_assets::TextureArray;
 use wgpu::util::DeviceExt;
 
 use crate::camera::CameraRig;
+use crate::cube_view::{CubeView, cube_side};
 use crate::fog::FogModel;
 use crate::lod::{FarMesh, FarVertex};
 use crate::mesh::{MeshData, Vertex, WorldMesh, quad_indices};
@@ -549,6 +550,8 @@ pub struct PreviewRenderer {
     overlay: OverlayRenderer,
     /// The sky behind the world for the M12 sky models (Preetham keeps the clear colour).
     background: SkyBackground,
+    /// Six-face views for the wide projections (fisheye, panoramas, VR).
+    cube: CubeView,
 }
 
 impl std::fmt::Debug for PreviewRenderer {
@@ -887,6 +890,7 @@ impl PreviewRenderer {
             generations: 0,
             overlay: OverlayRenderer::new(gpu, OUTPUT_FORMAT, DEPTH_FORMAT),
             background: SkyBackground::new(gpu, OUTPUT_FORMAT, DEPTH_FORMAT),
+            cube: CubeView::new(gpu, OUTPUT_FORMAT),
         }
     }
 
@@ -1204,43 +1208,19 @@ impl PreviewRenderer {
     pub fn output_texture(&self) -> Option<&wgpu::Texture> {
         self.target.as_ref().map(|t| &t.color)
     }
-}
 
-impl RenderEngine for PreviewRenderer {
-    fn name(&self) -> &'static str {
-        "Preview"
-    }
-
-    fn set_prop_source(&mut self, source: Option<crate::mesh::PropSource>) {
-        self.prop_source = source;
-        self.props = None;
-    }
-
-    fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
-        self.ensure_target(gpu, input.resolution);
-        // Animated textures show their frame at the clock's time (the preview has no
-        // LabPBR maps).
-        if let Some(blocks) = &self.blocks_texture {
-            self.animator
-                .update(gpu, input.clock.time, blocks, None, None);
-        }
-        let target = self.target.as_ref().expect("target just created");
-
-        let origin = self.world.as_ref().map_or(glam::IVec3::ZERO, |w| w.origin);
-        let rig = CameraRig::new(&input.scene.camera, origin, target.size);
-        if let Some(src) = &mut self.prop_source
-            && self.world.is_some()
-            && let Some(meshes) = src.update(&input.scene.props)
-        {
-            let merged = meshes.merged();
-            self.props = (!merged.sections.is_empty()).then(|| gpu_mesh(gpu, &merged));
-        }
-        if let Some(world) = &mut self.world {
-            sort_translucent(gpu, world, rig.eye);
-        }
-        if let Some(props) = &mut self.props {
-            sort_translucent(gpu, props, rig.eye);
-        }
+    /// Draws the world as `rig` sees it into `color_view` (and `depth_view`, both
+    /// `rig.size`): sky, world, far terrain, water plane, translucent faces, overlay. One
+    /// submit, so several views can be drawn in a row with their own uniforms.
+    fn draw_view(
+        &mut self,
+        gpu: &GpuContext,
+        input: &FrameInput<'_>,
+        rig: &CameraRig,
+        origin: glam::IVec3,
+        color_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+    ) {
         let sun = input.scene.sun.direction();
         let fog = FogModel::new(&input.scene.fog, origin.y);
         let sky_linear =
@@ -1294,7 +1274,7 @@ impl RenderEngine for PreviewRenderer {
             } else {
                 [0.0; 4]
             },
-            screen: [target.size.0 as f32, target.size.1 as f32, 0.0, 0.0],
+            screen: [rig.size.0 as f32, rig.size.1 as f32, 0.0, 0.0],
             waves: waves.0,
             wave_frac: waves.1,
             wave_cell: waves.2,
@@ -1303,9 +1283,7 @@ impl RenderEngine for PreviewRenderer {
         };
         gpu.queue
             .write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&frame));
-        let overlay = self
-            .overlay
-            .prepare(gpu, origin, rig.view_proj(), target.size);
+        let overlay = self.overlay.prepare(gpu, origin, rig.view_proj(), rig.size);
         let transparent = input.scene.sky.transparent;
         // A transparent background (M12) clears to alpha 0 and draws no sky.
         let background = !transparent
@@ -1332,7 +1310,7 @@ impl RenderEngine for PreviewRenderer {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("aktis preview pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &target.color_view,
+                    view: color_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -1346,7 +1324,7 @@ impl RenderEngine for PreviewRenderer {
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &target.depth_view,
+                    view: depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
                         store: wgpu::StoreOp::Discard,
@@ -1424,7 +1402,64 @@ impl RenderEngine for PreviewRenderer {
             }
         }
         gpu.queue.submit([encoder.finish()]);
-        Ok(())
+    }
+}
+
+impl RenderEngine for PreviewRenderer {
+    fn name(&self) -> &'static str {
+        "Preview"
+    }
+
+    fn set_prop_source(&mut self, source: Option<crate::mesh::PropSource>) {
+        self.prop_source = source;
+        self.props = None;
+    }
+
+    fn render(&mut self, gpu: &GpuContext, input: &FrameInput<'_>) -> Result<(), RenderError> {
+        self.ensure_target(gpu, input.resolution);
+        // Animated textures show their frame at the clock's time (the preview has no
+        // LabPBR maps).
+        if let Some(blocks) = &self.blocks_texture {
+            self.animator
+                .update(gpu, input.clock.time, blocks, None, None);
+        }
+        let target = self.target.as_ref().expect("target just created");
+        let (size, color_view, depth_view) = (
+            target.size,
+            target.color_view.clone(),
+            target.depth_view.clone(),
+        );
+
+        let origin = self.world.as_ref().map_or(glam::IVec3::ZERO, |w| w.origin);
+        let rig = CameraRig::new(&input.scene.camera, origin, size);
+        if let Some(src) = &mut self.prop_source
+            && self.world.is_some()
+            && let Some(meshes) = src.update(&input.scene.props)
+        {
+            let merged = meshes.merged();
+            self.props = (!merged.sections.is_empty()).then(|| gpu_mesh(gpu, &merged));
+        }
+        if let Some(world) = &mut self.world {
+            sort_translucent(gpu, world, rig.eye);
+        }
+        if let Some(props) = &mut self.props {
+            sort_translucent(gpu, props, rig.eye);
+        }
+        if rig.projection.is_raster() {
+            self.draw_view(gpu, input, &rig, origin, &color_view, &depth_view);
+            return Ok(());
+        }
+        // Fisheye, panoramas and VR: six 90° views round the eye, then each pixel looks its
+        // direction up in them (`cube_view`).
+        let side = cube_side(size, gpu.device.limits().max_texture_dimension_2d);
+        let faces = self.cube.faces(gpu, side, OUTPUT_FORMAT, DEPTH_FORMAT);
+        let (layers, face_depth) = (faces.layers.clone(), faces.depth.clone());
+        for (face, layer) in layers.iter().enumerate() {
+            let face_rig = rig.cube_face(face, side);
+            self.draw_view(gpu, input, &face_rig, origin, layer, &face_depth);
+        }
+        self.cube
+            .remap(gpu, &rig, input.scene.sky.transparent, &color_view)
     }
 
     fn output(&self) -> Option<EngineOutput> {

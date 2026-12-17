@@ -59,6 +59,7 @@ mod move_area;
 mod recovery;
 mod session;
 mod tabs;
+mod updates;
 mod workspace;
 
 /// Which screen fills the window (ADR 0022).
@@ -202,6 +203,8 @@ struct Saved {
     layouts: crate::layout::Layouts,
     /// The UI's language (M21 task 9); missing = English.
     lang: crate::strings::Lang,
+    /// App updates: whether to check, the channel, the last check (ADR 0057).
+    updates: crate::updates::UpdatePrefs,
 }
 
 impl Saved {
@@ -462,6 +465,8 @@ pub struct AktisApp {
     frame_rate: FrameRate,
     /// Where a right-drag look started (points); the cursor is held there while it lasts.
     look_anchor: Option<egui::Pos2>,
+    /// The point an orthographic right-drag orbits round, while one is on.
+    orbit_pivot: Option<Vec3>,
     /// Viewport or Map in the middle of the workspace (M18; not saved).
     view_area: ViewArea,
     /// The chunk map's tiles, worker and view (M18 task 1).
@@ -481,6 +486,9 @@ pub struct AktisApp {
     export_status: Option<Result<PathBuf, String>>,
     /// The path tracer is paused (keeps its image, adds no samples).
     pt_paused: bool,
+    /// Samples the viewport's path tracer renders after the camera stops, until Render (ADR
+    /// 0056).
+    pt_preview_spp: u32,
     /// Render time of the path tracer's current image.
     pt_clock: ProgressClock,
     /// Denoise settings (shown only in builds with OIDN).
@@ -601,6 +609,8 @@ pub struct AktisApp {
     ffmpeg_choice: Option<PathBuf>,
     /// The ffmpeg in use, or why there is none.
     ffmpeg: Result<Ffmpeg, String>,
+    /// App updates (ADR 0057).
+    updates: crate::updates::Updates,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -701,6 +711,7 @@ impl AktisApp {
             error: None,
             frame_rate: FrameRate::default(),
             look_anchor: None,
+            orbit_pivot: None,
             view_area: ViewArea::Viewport,
             map: crate::map_view::MapView::default(),
             focus_pick: false,
@@ -710,6 +721,7 @@ impl AktisApp {
             sky_map_loaded: None,
             export_status: None,
             pt_paused: false,
+            pt_preview_spp: saved.path_tracer.preview_spp(),
             pt_clock: ProgressClock::default(),
             denoise_settings: saved.denoise,
             snapshot_every: 0,
@@ -764,6 +776,7 @@ impl AktisApp {
             allow_close: false,
             ffmpeg: ffmpeg::find(saved.ffmpeg_path.as_deref()),
             ffmpeg_choice: saved.ffmpeg_path,
+            updates: crate::updates::Updates::new(saved.updates),
         };
         match &app.ffmpeg {
             Ok(f) => log::info!("ffmpeg {} at {}", f.version, f.path.display()),
@@ -1052,7 +1065,8 @@ impl eframe::App for AktisApp {
                 Some((_, before)) if self.engine == EngineChoice::ShaderPack => *before,
                 _ => self.engine,
             },
-            path_tracer: SavedPtSettings::from_settings(&self.session.path_tracer.settings),
+            path_tracer: SavedPtSettings::from_settings(&self.session.path_tracer.settings)
+                .with_preview_spp(self.pt_preview_spp),
             denoise: self.denoise_settings,
             shader_packs: self.shader_pack_choices.clone(),
             timeline: self.timeline.clone(),
@@ -1069,8 +1083,14 @@ impl eframe::App for AktisApp {
             reduce_motion: self.reduce_motion,
             layouts: self.layouts.clone(),
             lang: crate::strings::lang(),
+            updates: self.updates.prefs.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
+    }
+
+    fn on_exit(&mut self) {
+        // A ready update is applied now (ADR 0057).
+        self.updates.on_exit();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1087,6 +1107,7 @@ impl eframe::App for AktisApp {
         self.quit_ui(ui.ctx());
         self.quit_unsaved_ui(ui.ctx());
         self.recovery_ui(ui.ctx());
+        self.updates_tick(ui.ctx());
         self.autosave_tick();
         // The queue runs whichever screen is shown: its job belongs to the session.
         self.step_queue(ui.ctx());

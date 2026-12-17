@@ -34,6 +34,9 @@ keep opening older projects (`#[serde(default)]`), and timeline tracks are per n
   a 2D CDF texture, so a new shape is only a new mask.
 - **Raster engines stay pinhole.** The preview and shader packs ignore the lens (and, later,
   draw only perspective with shift and orthographic). Other projections are path tracer only.
+  *Amended (after 0.2.0):* the preview now draws the wide and VR projections too, from six
+  cube faces remapped per pixel (render-core.md → Preview engine → Wide projections); only
+  shader packs still show them as perspective. The lens stays path tracer only.
 - **Motion blur (later)** is a shutter angle in `[output]` (Video only, not animated); the
   app evaluates the timeline at 8 times across the shutter and passes those cameras in
   `FrameInput`, and the path tracer picks a time per sample and interpolates linearly.

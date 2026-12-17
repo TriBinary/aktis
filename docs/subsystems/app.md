@@ -230,7 +230,7 @@ pack's option labels (the pack's `lang/zh_cn.lang`, falling back to `en_us.lang`
 | Module | Does |
 |---|---|
 | `theme.rs` | The Graphite theme: colour tokens, bundled fonts, type scale, egui style, shared widgets (see "Theme"), motion helpers and Reduce motion (see "Motion"), focus rings (see "Focus and screen readers") |
-| `main.rs` | Parses arguments, starts listening for Finder's "open documents" events, sets up eframe with the adapter's full wgpu limits, starts the app |
+| `main.rs` | Runs `--finish-update` (the swap after an update, `aktis-update`) before anything else, parses arguments, starts listening for Finder's "open documents" events, sets up eframe with the adapter's full wgpu limits, starts the app |
 | `open_documents.rs` | Opening from Finder (M23 task 4, ADR 0047): on macOS an Apple-event handler queues double-clicked projects' paths; `take` hands them to the app |
 | `menu_bar.rs` | Menus (M23 task 6): `MenuAction`, `MenuState` (what's greyed and checked), and on macOS `MenuBar`, the system menu bar built with `muda` |
 | `app/workspace/menus.rs` | The File, Edit and Window menus in the workspace bar (not macOS), the menu state each frame, the native bar's tick, and running a `MenuAction` |
@@ -285,11 +285,14 @@ pack's option labels (the pack's `lang/zh_cn.lang`, falling back to `en_us.lang`
 | `history.rs` | Undo/redo: snapshots of the base scene, timeline, canvas, views and variants, one step per finished edit |
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
+| `updates.rs` | App updates (ADR 0057): `Updates` (the daily check and download on a worker thread, Restart, applying the update on exit), `UpdatePrefs` (saved); see [updates.md](updates.md) |
+| `app/updates.rs` | The "Check for updates?" question on Home's first start and the update's status on Home's banner row (Restart to update, Open) |
 | `skins.rs` | Player-head skins (M16 task 4) and drawn players' skins (M17): which skins a world's heads and players need, the skin cache, lookups and downloads (`gather`, `Http`), the Download switch (see "Player-head skins") |
 | `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (the loaded world kept on the CPU: blocks, entities, assets, sun and moon; every engine's geometry is meshed from it), the background build (`ShaderPacks::sync` / `poll`, keyed by pack, option values and world version), the Render panel section and image names |
 | `pack_options.rs` | The shader-pack options panel (M19 task 1): screens, breadcrumb, profiles, checkboxes, dropdowns and sliders over the built pack's `OptionMenu`; `set_value` and `valid_path` |
 | `pt_panel.rs` | Path-tracer controls (view, exposure, samples, bounces, progress, Pause/Restart/Continue), their saved form and the render-time clock |
-| `fly.rs` | `FlyCamera`: movement, look and speed; edits `scene.camera` directly |
+| `fly.rs` | `FlyCamera`: movement, look and speed, and the orthographic map controls (slide, zoom, orbit, pan); edits `scene.camera` directly |
+| `framing.rs` | Frame the loaded area (F, Frame button): the box to frame and the camera that shows it |
 | `lens.rs` | Aperture images (M11): `import` into `lens/`, `load` (greyscale = luma × alpha, padded to a square, resampled to 256²), `resolve` against the project folder. `sync_aperture_mask` (Inspector) hands the shown camera's image to the path tracer each frame it changes; an unreadable image is a project note and the lens is round |
 | `map_view.rs` | The chunk map (M18 tasks 1–2): `MapView` (tiles as textures, pan, zoom, icons, area outline, hover line, the Radius click and chunk painting), its worker thread (reads and paints tiles), `level_for`, `biome_label`, `chunk_line`, `paint`; see "Chunk map" |
 | `focus.rs` | Click to focus (M11): `pick_focus` = the focus distance of the block under a pixel (`BlockGrid::pick` along the pinhole ray, distance along the view direction) |
@@ -562,6 +565,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `mode`, `views` | The open project's mode and an Image project's views |
 | `home` | Home's `view` (`Grid` or `List`) and `sort` (`LastOpened` or `Name`) |
 | `reduce_motion` | Edit › Reduce motion; missing = `false` |
+| `updates` | App updates (ADR 0057): `check` (`None` until the first-start question is answered, then `Some(true/false)`), `channel` (`Stable`/`Beta`; missing = the running version's), `last_check` (Unix seconds); missing = ask |
 | `lang` | M21 task 9: the UI's language (`En`, or `ZhHans` since M23 task 5); missing = English |
 | `layouts` | M21 task 7a: the docked workspace's layout per mode (`image`, `video`; `egui_dock` trees) and `version`; missing or another version = the default layouts (see "Workspace layout") |
 | `autosave_era` | `true` from M9 task 9 on: the session's scene, timeline, canvas and output are no longer restored at start-up (the project file is). Missing in older state, whose untitled session is restored once |
@@ -609,7 +613,7 @@ with `muda`, and the workspace bar has none. Both kinds run the same `MenuAction
 |---|---|
 | Aktis (macOS only) | About Aktis, Hide Aktis ⌘H, Hide Others ⌥⌘H, Show All, Quit Aktis ⌘Q |
 | File | See "Project files" |
-| Edit | Undo ⌘Z, Redo ⇧⌘Z, Reduce motion, Language › English / 简体中文 |
+| Edit | Undo ⌘Z, Redo ⇧⌘Z, Reduce motion, Language › English / 简体中文, Updates › Check Now / Check automatically / Beta versions / Restart to Update (ADR 0057; greyed in builds that don't update, Restart only when an update is ready) |
 | Window | Minimize ⌘M (macOS only), the closable panes (checked when open), Reset Layout |
 
 - **Greyed (macOS):** on Home, Home, Open Structure…, Copy Settings From…, Save as
@@ -817,8 +821,8 @@ An Edit menu next to File (M7 task 5c; in the macOS menu bar since M23 task 6, s
   *settled*: no mouse button held and no text field being typed in. So a key drag, a
   slider pull or a frame scrub is one step, and every edit site is covered without its own
   record call. Undo while an edit isn't recorded yet undoes that edit.
-- **Not steps:** fly-camera movement (taken into the recorded state as it happens; Key
-  camera is a step). A world load that moves the camera is a step.
+- **Not steps:** fly-camera movement, the orthographic scroll zoom included (taken into
+  the recorded state as it happens; Key camera, F and keys 1–5 are steps). A world load that moves the camera is a step.
 - **Limits:** 100 steps; the oldest is dropped. A new edit clears Redo. New and Open clear
   the history; Save doesn't. It isn't saved between runs.
 - **Shortcuts** are left to a text field that has the keyboard (its own text undo), and do
@@ -1253,12 +1257,20 @@ with the reason. Builds without the feature skip it.
   | Selected engine | While the camera moves or the key just changed | Once the key is stable |
   |---|---|---|
   | Preview, or a one-shot engine | Render when the key changed, else reuse the image | Same |
-  | Progressive (Path Tracer) | Show the **preview** instead (less GPU load); the accumulation is left alone | `reset()` if the accumulation belongs to another key, then one `render` pass per frame and a repaint request until `Progress::is_done()` |
+  | Progressive (Path Tracer) | Show the **preview** instead (less GPU load); the accumulation is left alone | `reset()` if the accumulation belongs to another key, then `render` each frame (as much as fits the frame budget) and a repaint request until the **preview samples** are reached, or, after **Render**, `Progress::is_done()` (ADR 0056) |
   | Real-time with warm-up (Shader Pack) | Render every frame the key changes (`reset()` each time); never the preview | Render until the warm-up is done, then reuse the image; Pause doesn't apply |
   | Progressive, paused | Preview, as above | Its image stays and gets no samples, no repaint requests; if the view changed since that image, the preview is shown until Resume |
 
   "Moves" means W/A/S/D/Space/Shift held or a right-drag look in progress. Returning to the
-  exact same view keeps the accumulation. A render error forgets the current images, so the
+  exact same view keeps the accumulation.
+- **Preview samples and Render** (ADR 0056). `Scheduler::preview_spp` (from Render ›
+  Preview) caps a progressive engine through `RenderEngine::set_sample_limit`, set before
+  every render. `start_full_render` (the panel's Render) records the current key. While
+  the key stays equal apart from post settings, the limit is lifted and the engine goes
+  on to its target. Any other key change, or `invalidate` (a settings change, an engine
+  switch, Preview scale), ends the full render. `Shown::full` says which applies;
+  `Scheduler::limited` lowers the target the plan and `wants_redraw` see. The overlay
+  shows "Path Tracer · Preview 12 / 16 spp" before Render. Render jobs clear the limit. A render error forgets the current images, so the
   next frame starts over.
 - The shown engine's `EngineOutput` view is registered once with egui-wgpu
   (`register_native_texture`, nearest filtering, 1:1 pixels) and re-pointed with
@@ -1333,19 +1345,21 @@ with the reason. Builds without the feature skip it.
   | View | Path traced / Albedo (debug) / Normal map (debug) / Specular map (debug) / Albedo AOV (denoiser) / Normal AOV (denoiser); changing it starts over. The map views show the LabPBR texels as stored; the AOV views show the denoiser features and accumulate up to Samples like the path view, with the progress bar (see `path-tracer.md`) |
   | Exposure | −6…+6 EV (`scene.camera.exposure`); starts over (scene change). On the Inspector's Post tab since M9 task 7 |
   | Samples | Target spp, 1–4096 on the slider (typed values up to 1 048 576); raising it continues the current image, lowering it below the current count finishes it |
+  | Preview | Samples rendered after the camera stops, until Render (ADR 0056); default 16, 1–1 048 576 typed; tooltip "Samples after the camera stops". At or above Samples, the image goes straight to the target |
   | Bounces | 0–16 on the slider (up to 32 typed); changing it starts over |
   | PBR materials | On by default: the path view uses the packs' LabPBR maps (normal maps, specular, metals, emission). Off renders like a world without maps. Switching starts over, without a reload. Disabled (hover says why) when the loaded packs have no maps; the map debug views show the maps either way |
   | Lights | None / One / Block / All (M14 task 5): shadow rays to glowing blocks per point (path view only); starts over |
   | Light cell | 2–32 blocks (M14 task 4): the light grid's cell; disabled with Lights None; starts over |
   | Sun | Fast / Importance / High (M14 task 6): how the sun and moon are sampled; High gives caustics through water and refractive glass; starts over |
   | Tint cap | 1–3 (M14 task 2): the transmissivity cap; above 1 tinted glass lets more light through; starts over |
-  | Progress bar | "37 / 256 spp · 4.2 s · 113 ms/spp" (· paused). Time counts only frames that added a sample (paused, idle and preview frames don't count) |
+  | Progress bar | "37 / 256 spp · 4.2 s · 113 ms/spp" (· paused); before Render "Preview · 12 / 16 spp" and the bar fills to the preview samples. Time counts the frames that traced (a pass can span several frames) or added a sample (paused, idle and preview frames don't count) |
+  | Render | Primary button, shown until Render is pressed (and only while Preview is below Samples): renders the current view to the full samples (also resumes). Moving the camera or changing the scene goes back to the preview |
   | Pause / Resume | Stops / continues adding samples (disabled once finished) |
   | Restart | Discards the samples and starts again (also resumes) |
-  | Continue ×2 | Once finished: doubles the target and keeps refining the same image |
+  | Continue ×2 | Once the full render is finished: doubles the target and keeps refining the same image |
   | Shutter | Video projects only (M11 task 8): motion blur's shutter angle, 0–360° (`[output] shutter_angle`, default 180°, not keyed; 0 = off). The viewport shows the blur at the playhead as renders will: `playback::shutter` builds the camera snapshots for `FrameKey::shutter`, so a change restarts the accumulation; a still camera looks exactly as without |
 
-  View, Samples, Bounces, PBR materials, Lights, Light cell, Sun and Tint cap are saved (`path_tracer`; the M14 four also in the project's `[engine]` and in queued jobs); the overlay adds "(paused)".
+  View, Samples, Preview, Bounces, PBR materials, Lights, Light cell, Sun and Tint cap are saved (`path_tracer`; Preview as `preview_spp`, app only; the M14 four also in the project's `[engine]` and in queued jobs); the overlay adds "(paused)".
 - Denoise controls (path view only; hidden in builds made with `--no-default-features`;
   `denoising` module, ADR 0011):
 
@@ -1491,6 +1505,31 @@ outside the detail area is reached by re-centring (M8), when the centre follows 
 | Ctrl (held) | ×4 speed |
 | Right-drag | Look (0.2° per unit of raw mouse motion; pitch limited to ±89.5°). The cursor is hidden and held where the drag started. Turns yaw and pitch only; roll (Camera panel) stays as set |
 | Scroll (over viewport) | Speed ×1.2 per wheel notch, 0.5–500 blocks/s (default 10) |
+| F | Frame the loaded area (also the viewport's **Frame** button, top right under the Viewport / Map switch; hidden without a world): the camera keeps its direction and projection and moves to show it (`framing::frame`); a world is framed round its surface at the centre column (±16 blocks, `framing::area`), a structure (selection under 64 blocks tall) whole. Perspective backs off until the box's bounding sphere fits the narrower field of view (5 % room); wide projections fit it into half their field of view (20–90°); orthographic stands at least 256 blocks back and fits the view height (`iso::fit_height`, as Diorama) |
+| 1 / 2 / 3 / 4 | Isometric NE / NW / SE / SW (the Camera tab's buttons, `iso::preset`) |
+| 5 | Top-down map: orthographic, yaw 180° (north at the top), pitch 89.5°, roll 0, 256 blocks above the block in the middle of the view (`iso::top_down`; 89.5° because exactly 90° can flip the image's axes by rounding) |
+
+F and 1–5 work without modifiers while no text field has the keyboard, and each is one
+edit (one undo step) routed like the Camera tab's (`set_shown_camera`: keyed values at the
+playhead, the rest and the projection on the base; the fly override is dropped).
+
+**Orthographic map controls.** With an orthographic camera the fly controls change, because
+moving along the view does nothing visible there except cut into the world, and turning in
+place swings a camera that stands 256 blocks back far off the map (`fly.rs`):
+
+| Input | Action |
+|---|---|
+| W / S | Along the ground the way the camera faces (screen up when looking down) |
+| A / D | Left / right, parallel to the ground |
+| Space / Shift | Straight up / down (moves where the view cuts in) |
+| Ctrl (held) | ×4 speed |
+| Speed | 0.6 view heights per second (`FlyCamera::ortho_speed`), so the map slides at the same pace at every zoom; the viewport readout shows it |
+| Scroll | Zoom: view height ×1.2 per notch, 0.1–4096, keeping the point under the cursor still (`FlyCamera::zoom_ortho`). While Height is keyed (its stopwatch on) scroll changes the fly speed as before |
+| Right-drag | Orbit round the first block on the view axis (or the focus point; `iso::target`, taken when the drag starts), keeping its distance, so that block stays in the middle |
+| Middle-drag | Pan: the ground follows the mouse (`FlyCamera::pan_ortho`) |
+
+A compass under the Frame button shows where north (−Z) lies on the image (red end; only
+"N" when north points into the image).
 
 **Mouse look and the cursor:** on a right-drag the app hides the cursor and grabs it
 (`ViewportCommand::CursorGrab`): `Locked` on macOS, `Confined` elsewhere, because winit can't
@@ -1529,7 +1568,7 @@ Render. Project notes (missing world, errors) show in a strip under the bar, wit
 
 | Tab | Content |
 |---|---|
-| Camera | Position, yaw and pitch readouts, Roll, **Projection** (M11 tasks 5–6: Perspective, Orthographic, Fisheye, Stereographic, 360° (equirectangular), Panoramic (slot), VR left, VR right, VR both (M11 task 7: omni-directional stereo, both = left eye on top); tooltip "Fisheye, panoramas and VR: path tracer only", the preview and shader packs show a perspective stand-in; not keyed, so it edits the base scene; choosing 360° or one VR eye sets the canvas to 2:1 and VR both to 1:1, `Canvas::with_ratio` from `Projection::canvas_ratio`, keeping the width, even sides in Video, and a note under it says "Canvas set to 2:1" (or 1:1), or warns "Canvas isn't 2:1" with **Fix** if the canvas was changed since; with a VR projection, **Eye gap**: eye separation in blocks, 0–1, ◆ keyable), FOV (vertical; stays when the canvas changes; up to 110° for perspective, 360° fisheye, 300° stereographic, 150° panoramic; none for 360°) or **Height** (orthographic view height in blocks, 0.1–4096 (1024 before M21 task 6), logarithmic, ◆ keyable) instead, **Isometric** (M11 task 5): NE, NW, SE, SW buttons turn the camera into an orthographic view from that corner (`iso::preset`: yaw 45/315/135/225°, pitch 35.26° = atan(1/√2), roll 0), keeping the first block on the view axis (or the focus point) in the middle and putting the camera 256 blocks back from it, **Diorama** (M21 task 6; greyed without a world): one edit (one undo step; in Video the keyed values key as for any edit) that sets the NE isometric view centred on the loaded area with Height fitted so the whole area shows on the canvas (5 % margin; the camera far enough back to have it all in front), turns the clip box on at the loaded area and the background transparent (`iso::diorama`), Shift X and Shift Y (M11 task 4: lens shift in image heights, −1…1, all engines, ◆ keyable), To player (M10 task 6), Fly speed; **Lens** (M11): Aperture (lens radius in blocks, 0–2, 0 = all sharp) and Focus (distance in blocks, 0.05–1024, logarithmic), both with ◆ and a "Path tracer only" tooltip; **Pick** (M11 task 2, disabled without a world): the next click on the viewport image sets Focus from the block under the cursor (`focus::pick_focus`, through `animate::route_edit`, so it keys when Focus's stopwatch is on, and is an undo step); a crosshair and "Click to focus" show while it's on; a click on the sky changes nothing and keeps picking; Esc or Pick again cancels; **Shape** (M11 task 3): Circle, Hexagon, Pentagon, Star, Soft (gaussian), Image; not keyed, so it edits the base scene; with Image, an **Image** row shows the file name and **Choose…** (a PNG; an untitled project is saved first) copies it into the project's `lens/` folder (`lens::import`, a number added when another file has the name) and sets `aperture_mask`; the Controls help |
+| Camera | Position, yaw and pitch readouts, Roll, **Projection** (M11 tasks 5–6: Perspective, Orthographic, Fisheye, Stereographic, 360° (equirectangular), Panoramic (slot), VR left, VR right, VR both (M11 task 7: omni-directional stereo, both = left eye on top); tooltip "Fisheye, panoramas and VR: not in shader packs": the preview draws them through six cube faces (see render-core.md → Preview engine), shader packs show a perspective stand-in and the Camera tab then says "Shader packs show this as perspective."; not keyed, so it edits the base scene; choosing 360° or one VR eye sets the canvas to 2:1 and VR both to 1:1, `Canvas::with_ratio` from `Projection::canvas_ratio`, keeping the width, even sides in Video, and a note under it says "Canvas set to 2:1" (or 1:1), or warns "Canvas isn't 2:1" with **Fix** if the canvas was changed since; with a VR projection, **Eye gap**: eye separation in blocks, 0–1, ◆ keyable), FOV (vertical; stays when the canvas changes; up to 110° for perspective, 360° fisheye, 300° stereographic, 150° panoramic; none for 360°) or **Height** (orthographic view height in blocks, 0.1–4096 (1024 before M21 task 6), logarithmic, ◆ keyable) instead, **Isometric** (M11 task 5): NE, NW, SE, SW buttons turn the camera into an orthographic view from that corner (`iso::preset`: yaw 45/315/135/225°, pitch 35.26° = atan(1/√2), roll 0), keeping the first block on the view axis (or the focus point) in the middle and putting the camera 256 blocks back from it, **Diorama** (M21 task 6; greyed without a world): one edit (one undo step; in Video the keyed values key as for any edit) that sets the NE isometric view centred on the loaded area with Height fitted so the whole area shows on the canvas (5 % margin; the camera far enough back to have it all in front), turns the clip box on at the loaded area and the background transparent (`iso::diorama`), Shift X and Shift Y (M11 task 4: lens shift in image heights, −1…1, all engines, ◆ keyable), To player (M10 task 6), Fly speed; **Lens** (M11): Aperture (lens radius in blocks, 0–2, 0 = all sharp) and Focus (distance in blocks, 0.05–1024, logarithmic), both with ◆ and a "Path tracer only" tooltip; **Pick** (M11 task 2, disabled without a world): the next click on the viewport image sets Focus from the block under the cursor (`focus::pick_focus`, through `animate::route_edit`, so it keys when Focus's stopwatch is on, and is an undo step); a crosshair and "Click to focus" show while it's on; a click on the sky changes nothing and keeps picking; Esc or Pick again cancels; **Shape** (M11 task 3): Circle, Hexagon, Pentagon, Star, Soft (gaussian), Image; not keyed, so it edits the base scene; with Image, an **Image** row shows the file name and **Choose…** (a PNG; an untitled project is saved first) copies it into the project's `lens/` folder (`lens::import`, a number added when another file has the name) and sets `aperture_mask`; the Controls help |
 | Light | Sun (altitude, azimuth, size, intensity, seen, disc), Sky (Model: Physical, Preetham, HDRI, Skybox, Colour or Gradient; haze, image or faces and their orientation, colour or gradient stops, intensity, seen, transparent), Clouds (on, then Height, Size, Offset X, Offset Z; M12 task 8), Weather (Rain, ◆ keyable, shader packs only; M19 task 5c), Night (Moon, Phase: a slider with the phase's name, or the date's phase read only with Position › Time, Stars; M12 task 10), Block light (Strength, ◆ keyable, path tracer only; M14 task 5), Clip (M18 task 3, ADR 0039: On, which fills the loaded area when the box is empty; then Min and Max as x, y, z block fields, each ◆ keyable, and Fit, which sets the box to the loaded area), then Fog (density, height falloff, base height, layers, colour, forward scattering), then Water (waves, height, frequency, colour, clarity, murk, plane; M13). New projects start with the Physical sky (M12) and Noise waves (M13) |
 | Props | M17 task 4, see "Props" |
 | Materials | M14 task 1 (ADR 0028), a "Path tracer only." note, then **Overrides**: the scene's `[[materials]]` in order, each a selectable row with its target and **−** (Remove). **Add**: a search field ("Block, #tag or group") listing up to 8 matches: the loaded world's block ids, then block tags (`#…`), then groups (`group:…`), leaving out targets already in the list; a click adds that target, Enter adds the first match or the typed id. The chosen override's section: Emission (0–16), Smoothness, Metalness, IOR (1–3), Refractive (On/Off), Subsurface, each behind a checkbox that sets the field (unset = the pack's or vanilla look). Not keyed from the Inspector (no ◆): since M20 the set number fields are keyed in the dope sheet's group for the target (`materials.<target>.<field>`); edits here go to the base scene and are undo steps. The app resolves the list with the world's block tags whenever it or the world changes (`sync_materials`): the base list without material tracks, else the scene at the playhead; while a job runs, the overrides of the frame it renders (`JobRunner::materials`). New projects start with Glass refractive and Leaves and Plants at subsurface 0.4 |

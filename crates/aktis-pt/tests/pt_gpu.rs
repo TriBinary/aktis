@@ -886,9 +886,9 @@ fn a_frame_budget_traces_several_passes_with_the_same_result() {
         }
         let per_pass = many.pass_time().expect("a measured batch");
         eprintln!(
-            "timestamps {}: {target} passes in {calls} calls (now {} per call, {per_pass:?} each)",
+            "timestamps {}: {target} passes in {calls} calls (now {} bands per call, {per_pass:?} each)",
             many.has_gpu_timer(),
-            many.passes_per_frame()
+            many.bands_per_frame()
         );
         assert!(
             per_pass > std::time::Duration::ZERO && per_pass < budget,
@@ -899,6 +899,60 @@ fn a_frame_budget_traces_several_passes_with_the_same_result() {
         let got = readback::read_rgba8(&gpu, many.output_texture().unwrap()).unwrap();
         assert_eq!(got, want, "batched passes changed the image");
     }
+}
+
+/// ADR 0056: under a tiny budget each call traces one band of rows, so a pass spans several
+/// calls; the image is still bit-identical to whole passes. A sample limit stops early, and
+/// lifting it goes on to the target.
+#[test]
+fn a_tiny_budget_splits_passes_across_calls_with_the_same_result() {
+    let Some(gpu) = gpu() else { return };
+    let pack = grey_pack();
+    let base = IVec3::new(5_000, 64, 300);
+    let (mesh, assets) = floor(&pack, base, &[IVec3::new(2, 1, 0)]);
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 3.0, -3.0);
+    scene.camera.pitch = 30.0;
+    // 256 px wide: 256 rows per band under a budget, so 600 rows are 3 bands.
+    let size = (256, 600);
+    let target = 4;
+
+    let mut one = path_tracer(&gpu, &mesh, &assets);
+    one.settings.target_spp = target;
+    passes(&gpu, &mut one, &scene, size, target);
+    let want = readback::read_rgba8(&gpu, one.output_texture().unwrap()).unwrap();
+
+    let mut sliced = path_tracer(&gpu, &mesh, &assets);
+    sliced.settings.target_spp = target;
+    sliced.set_frame_budget(Some(std::time::Duration::from_nanos(1)));
+    sliced.set_sample_limit(Some(2));
+    let mut calls = 0;
+    let step = |pt: &mut PathTracer| {
+        render(&gpu, pt, &scene, size);
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+    };
+    while sliced.progress().unwrap().samples < 2 {
+        step(&mut sliced);
+        calls += 1;
+        assert!(calls <= 100, "never finished");
+    }
+    let bands = sliced.bands_per_pass();
+    assert_eq!(bands, 3);
+    assert_eq!(calls, 2 * bands, "one band per call");
+    assert_eq!(
+        sliced.progress().unwrap().samples,
+        2,
+        "stopped at the limit"
+    );
+    sliced.set_sample_limit(None);
+    while !sliced.progress().unwrap().is_done() {
+        step(&mut sliced);
+    }
+    assert_eq!(sliced.progress().unwrap().samples, target);
+    let got = readback::read_rgba8(&gpu, sliced.output_texture().unwrap()).unwrap();
+    assert_eq!(got, want, "passes split across calls changed the image");
 }
 
 /// M15 task 1: the radiance saved to an EXR is the accumulation's mean (× exposure), bit for

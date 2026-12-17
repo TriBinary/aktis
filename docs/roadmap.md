@@ -39,6 +39,7 @@ finishes.
 | 0.1.0 | 2026-12-01 | M1–M8 (first release) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.1.1 | 2026-12-02 | M9 (projects & workspaces), emoji fonts fix | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 | 0.2.0 | 2026-12-10 | M10–M22, M24; Chinese UI, macOS menu bar and Finder opening (M23 in part) | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
+| 0.2.1 | 2026-12-17 | App updates (M23 in part), preview samples and Render button, map controls for orthographic views, wide projections in preview | Beta: smoke-tested on macOS; Windows built and tested in CI, smoke test open |
 
 What's planned next is under "Planned milestones (M23, M25)" at the end of this file.
 
@@ -3565,6 +3566,20 @@ Decisions (answered 2026-12-10, all defaults):
 20. The workspace bar keeps the mark, project tabs and its other controls, without the
     three menus.
 
+Decisions for task 8 (answered 2026-12-17, all defaults):
+21. Ask once at the first start ("Check for updates?"); then at most once a day, with a
+    switch in Edit › Updates.
+22. Download in the background; install on quit, or at once with "Restart to update".
+23. Channels Stable and Beta; an install follows its own version's channel until changed.
+24. The manifest is signed with minisign; the maintainer makes the key, the public key is
+    compiled in, the secret is a repository secret.
+25. When the app's folder can't be written, open the download for the user instead.
+26. The portable Windows `.zip` updates in place too.
+27. A new crate, `aktis-update`, used only by the app.
+28. Mirrors: a list compiled in (GitHub only for now) and `AKTIS_UPDATE_SOURCES` to
+    override it; mirrors added by users and a signed mirror list come later.
+29. Full packages only; no delta updates.
+
 - [x] 1. **Windows smoke tests** for M3–M22 rows (DX12 and Vulkan; M21: rows 124–132,
       134–135; M22: row 136). *Passed* (the maintainer, 2026-12-10).
 - [ ] 2. **Signed and notarized macOS builds** in the release workflow. *Waiting for an
@@ -3593,6 +3608,15 @@ Decisions (answered 2026-12-10, all defaults):
       Complementary and BSL). Check that Photon's `deferred4` pipeline builds: it needs 19
       inter-stage locations (shader-packs.md → Open questions). *Verify:* the rows pass on
       both backends.
+- [ ] 8. **App updates** (new crate `aktis-update`, app, release workflow) *(added
+      2026-12-17, answers 21–29; ADR 0057, updates.md)*: check GitHub (and later mirrors)
+      for a newer release, download it in the background and install it on quit.
+      *Verify:* with a signing key and two signed releases, an installed `Aktis.app`, an
+      installer install and a portable folder each update and restart. *Code done
+      2026-12-17:* `aktis-update` (manifest, signature, sources, download, swap) with unit
+      tests, `updates.rs`, Edit › Updates, the signed manifest in `release.yml`,
+      `/RELAUNCH=1` in `aktis.iss`. *Waiting for* the maintainer's minisign key
+      (`keys.rs` and the `UPDATE_SIGNING_KEY` secret) and a release to try it on.
 
 ### M25: Shader-pack compatibility IV (planned)
 

@@ -6,6 +6,48 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-17
+
+App updates (M23 task 8) and viewport work: Aktis can update itself from signed releases,
+the path tracer renders a quick preview and then waits for **Render**, the app stays
+responsive while rendering, orthographic views get map-style controls and a compass, and
+the wide projections now show in the preview. Tested by hand on macOS (Apple Silicon);
+Windows is built and tested in CI but not yet smoke-tested by hand (M23). Projects from
+0.2.0 still open.
+
+### Added
+
+- App updates: Aktis can check for new versions once a day (it asks the first time),
+  download them in the background and install them when you quit, or at once with
+  **Restart to update**. Edit › Updates has Check Now, Check automatically and Beta
+  versions. Updates are signed, so they can come from GitHub now and from mirrors later.
+  On macOS and with the portable Windows folder, the app needs write access to its own
+  folder; otherwise it opens the download for you. Builds made before this change don't
+  update themselves: install this release by hand once.
+
+- Viewport: F (or the new Frame button) brings the loaded area back into view, keys 1–4
+  jump to the isometric corners and 5 to a top-down map view with north up. An
+  orthographic camera shows a compass.
+
+### Changed
+
+- Path tracer: once the camera stops, the viewport renders a quick preview (Render ›
+  Preview, 16 spp by default) and stops. The new **Render** button renders the full
+  samples for that view; moving the camera or changing the scene goes back to the preview.
+- Path tracer: the app stays responsive while rendering. A slow pass is spread over
+  several frames, and no new work is queued while the GPU is still busy, so Pause, clicks
+  and camera moves take effect at once.
+- Orthographic camera controls work like a map: W/A/S/D slide over the ground, scroll
+  zooms towards the cursor, right-drag orbits round the middle of the view and
+  middle-drag pans, so the view no longer drifts off the world.
+
+### Fixed
+
+- Fisheye, stereographic, 360°, panoramic and VR projections now show in the preview
+  (drawn from six cube faces) instead of as plain perspective, so choosing one changes the
+  viewport at once. Shader packs still show them as perspective, and the Camera tab says
+  so.
+
 ## [0.2.0] - 2026-12-10
 
 Milestones M10–M22 and M24: biomes and world look, camera and lens, sky and atmosphere,

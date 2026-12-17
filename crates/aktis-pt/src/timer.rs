@@ -1,5 +1,7 @@
-//! GPU time of the path tracer's passes (M15 task 8), so the viewport can trace several
-//! passes per displayed frame within a time budget. Every batch is timed from its first
+//! GPU time of the path tracer's passes (M15 task 8), so the viewport traces as much per
+//! displayed frame as fits in a time budget. The unit of work is a band of rows (a pass is
+//! several bands; with a budget, bands are small so a slow pass can span frames). Every batch
+//! is timed from its first
 //! submission to the GPU's work-done callback (wall time, which also counts work queued
 //! before it). With `TIMESTAMP_QUERY` timestamps are written at the start of the batch's
 //! first band and the end of its last, and used instead when they are plausible (end after
@@ -28,6 +30,7 @@ struct Timestamps {
 
 /// A batch whose time hasn't been read yet.
 struct Pending {
+    /// Bands in the batch.
     passes: u32,
     /// Wall time from the first submission to the work-done callback.
     wall: Arc<Mutex<Option<Duration>>>,
@@ -113,7 +116,7 @@ impl PassTimer {
         })
     }
 
-    /// Ends the batch being recorded (after its last submission): `passes` passes.
+    /// Ends the batch being recorded (after its last submission): `passes` bands.
     pub(crate) fn end(&mut self, gpu: &GpuContext, passes: u32) {
         let Some(started) = self.recording.take() else {
             return;
@@ -151,7 +154,7 @@ impl PassTimer {
         });
     }
 
-    /// The last batch's GPU time and pass count, once known (polls the device without
+    /// The last batch's GPU time and band count, once known (polls the device without
     /// blocking): the timestamps' time when plausible, else the wall time.
     pub(crate) fn poll(&mut self, gpu: &GpuContext) -> Option<(Duration, u32)> {
         let pending = self.pending.as_ref()?;
@@ -204,17 +207,24 @@ pub fn plausible(start: u64, end: u64, period: f32, wall: Duration) -> Option<Du
 /// Most passes traced for one displayed frame.
 pub const MAX_PASSES_PER_FRAME: u32 = 64;
 
-/// The passes the next frame traces: as many as fit in `budget` at the measured time per
-/// pass (`batch` for `passes`), at least 1, at most twice `current` (so the count ramps up
-/// smoothly) and [`MAX_PASSES_PER_FRAME`].
-pub fn next_pass_count(budget: Duration, batch: Duration, passes: u32, current: u32) -> u32 {
-    let per_pass = batch.as_secs_f64() / f64::from(passes.max(1));
-    let fit = if per_pass > 0.0 {
-        (budget.as_secs_f64() / per_pass).floor()
+/// The units of work (bands) the next frame traces: as many as fit in `budget` at the
+/// measured time per unit (`batch` for `units`), at least 1, at most twice `current` (so the
+/// count ramps up smoothly) and `max`.
+pub fn next_pass_count(
+    budget: Duration,
+    batch: Duration,
+    units: u32,
+    current: u32,
+    max: u32,
+) -> u32 {
+    let max = max.max(1);
+    let per_unit = batch.as_secs_f64() / f64::from(units.max(1));
+    let fit = if per_unit > 0.0 {
+        (budget.as_secs_f64() / per_unit).floor()
     } else {
-        f64::from(MAX_PASSES_PER_FRAME)
+        f64::from(max)
     };
-    let cap = current.max(1).saturating_mul(2).min(MAX_PASSES_PER_FRAME);
+    let cap = current.max(1).saturating_mul(2).min(max);
     (fit.min(f64::from(u32::MAX)) as u32).clamp(1, cap)
 }
 
@@ -249,22 +259,29 @@ mod tests {
     #[test]
     fn pass_count_fills_the_budget_and_ramps_up() {
         let ms = Duration::from_millis;
+        const M: u32 = MAX_PASSES_PER_FRAME;
         // 2 ms per pass in a 12 ms budget: 6, but at most double the current count.
-        assert_eq!(next_pass_count(ms(12), ms(2), 1, 1), 2);
-        assert_eq!(next_pass_count(ms(12), ms(4), 2, 2), 4);
-        assert_eq!(next_pass_count(ms(12), ms(8), 4, 4), 6);
-        assert_eq!(next_pass_count(ms(12), ms(12), 6, 6), 6, "steady");
+        assert_eq!(next_pass_count(ms(12), ms(2), 1, 1, M), 2);
+        assert_eq!(next_pass_count(ms(12), ms(4), 2, 2, M), 4);
+        assert_eq!(next_pass_count(ms(12), ms(8), 4, 4, M), 6);
+        assert_eq!(next_pass_count(ms(12), ms(12), 6, 6, M), 6, "steady");
         // A slower scene drops at once; never below 1.
-        assert_eq!(next_pass_count(ms(12), ms(30), 6, 6), 2);
-        assert_eq!(next_pass_count(ms(12), ms(50), 1, 2), 1);
+        assert_eq!(next_pass_count(ms(12), ms(30), 6, 6, M), 2);
+        assert_eq!(next_pass_count(ms(12), ms(50), 1, 2, M), 1);
         // Very fast passes stop at the cap.
         assert_eq!(
-            next_pass_count(ms(12), Duration::ZERO, 1, 64),
+            next_pass_count(ms(12), Duration::ZERO, 1, 64, M),
             MAX_PASSES_PER_FRAME
         );
         assert_eq!(
-            next_pass_count(ms(12), Duration::from_micros(10), 64, 64),
+            next_pass_count(ms(12), Duration::from_micros(10), 64, 64, M),
             MAX_PASSES_PER_FRAME
+        );
+        // In bands: the cap is passes × bands per pass.
+        assert_eq!(next_pass_count(ms(12), ms(1), 1, 512, 4 * M), 12);
+        assert_eq!(
+            next_pass_count(ms(12), Duration::ZERO, 1, 1000, 4 * M),
+            4 * M
         );
     }
 }

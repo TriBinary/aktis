@@ -184,6 +184,60 @@ fn renders_a_red_cube_against_the_sky() {
     assert_eq!(pixel(&clear, 64, 0, 0), [0, 0, 0, 0]);
 }
 
+/// Wide projections draw through the six-face cube: a 360° panorama shows a block behind
+/// the camera at its left and right edges, and a 360° fisheye leaves its corners black.
+#[test]
+fn wide_projections_show_what_is_behind_the_camera() {
+    let Some(gpu) = gpu() else { return };
+    let pack = Pack::new();
+    let mut stack = AssetStack::new();
+    stack
+        .push(AssetSource::ResourcePack(pack.0.clone()))
+        .unwrap();
+    let base = IVec3::new(100, 64, 100);
+    let mut grid = BlockGrid::new(Selection::new(base - 16, base + 31));
+    let stone = grid
+        .states_mut()
+        .intern(BlockState::new("minecraft:stone"))
+        .unwrap();
+    grid.set(base, stone);
+    let assets = MeshAssets::build(&stack, grid.states());
+    let mesh = mesh_world(&grid, &assets);
+    let mut preview = PreviewRenderer::new(&gpu);
+    preview
+        .upload_world(&gpu, &mesh, assets.textures())
+        .unwrap();
+
+    // Camera 1.5 blocks south of the cube, looking south: the cube is right behind it.
+    let mut scene = Scene::default();
+    scene.camera.position = base.as_vec3() + Vec3::new(0.5, 0.5, 2.0);
+    scene.camera.yaw = 0.0;
+    scene.camera.pitch = 0.0;
+    scene.camera.projection = aktis_scene::Projection::Equirectangular;
+    preview
+        .render(&gpu, &FrameInput::still(&scene, (128, 64)))
+        .unwrap();
+    let rgba = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+    let (edge, ahead) = (pixel(&rgba, 128, 1, 32), pixel(&rgba, 128, 64, 32));
+    assert!(edge[0] > 120 && edge[1] < 30, "behind = edges: {edge:?}");
+    assert!(near(ahead, [135, 184, 255], 3), "ahead is sky: {ahead:?}");
+
+    scene.camera.projection = aktis_scene::Projection::Fisheye;
+    scene.camera.fov_y = 360.0;
+    preview
+        .render(&gpu, &FrameInput::still(&scene, (96, 64)))
+        .unwrap();
+    let rgba = readback::read_rgba8(&gpu, preview.output_texture().unwrap()).unwrap();
+    assert_eq!(
+        pixel(&rgba, 96, 0, 0),
+        [0, 0, 0, 255],
+        "beyond 360° is black"
+    );
+    // The rim of the circle (straight behind) is the cube.
+    let rim = pixel(&rgba, 96, 48, 1);
+    assert!(rim[0] > 120 && rim[1] < 30, "rim {rim:?}");
+}
+
 /// A face drawn twice at the same depth, like the grass block's side overlay: the second
 /// (alpha-tested) face must cover the first, as in the game.
 #[test]

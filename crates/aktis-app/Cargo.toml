@@ -19,6 +19,8 @@ aktis-scene.workspace = true
 aktis-render.workspace = true
 aktis-pt.workspace = true
 aktis-sp.workspace = true
+# App updates (ADR 0057).
+aktis-update.workspace = true
 eframe.workspace = true
 egui.workspace = true
 egui_dock.workspace = true

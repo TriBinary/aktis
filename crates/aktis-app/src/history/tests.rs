@@ -137,6 +137,7 @@ fn fly_camera_moves_are_never_steps() {
     h.observe(&scene, &tl, cv, &vs, &va, true);
     scene.camera.position.x += 5.0;
     scene.camera.yaw += 10.0;
+    scene.camera.ortho_height *= 2.0;
     h.absorb_camera(&scene.camera);
     h.observe(&scene, &tl, cv, &vs, &va, true);
     assert_eq!(h.undo_len(), 1);

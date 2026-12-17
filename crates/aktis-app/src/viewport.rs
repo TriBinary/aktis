@@ -58,6 +58,9 @@ pub struct Engines<'a> {
     pub active: Option<&'a mut dyn RenderEngine>,
     /// A progressive active engine is paused: keep its image, add no samples.
     pub paused: bool,
+    /// Samples a progressive engine renders once the view settles, until the full render is
+    /// started ([`Viewport::start_full_render`]); `None`: always the full target.
+    pub preview_spp: Option<u32>,
 }
 
 /// How the selected engine renders, as [`Scheduler::plan`] sees it.
@@ -101,8 +104,10 @@ pub struct Plan {
 /// - Preview selected, or a one-shot engine: render only when the [`FrameKey`] changes.
 /// - Progressive engine: while the user is moving the camera or the key changed since the
 ///   last frame, show the preview (cheap) and don't touch the accumulation. Once the key is
-///   stable, reset the accumulation if it was made for another key, then add one pass per
-///   frame until the target is reached.
+///   stable, reset the accumulation if it was made for another key, then add passes each
+///   frame until [`Scheduler::preview_spp`] (the quick preview) or, once the full render
+///   was started for this key ([`Scheduler::start_full`]), the target (ADR 0056). Any change
+///   of the key apart from post settings ends the full render.
 /// - Paused progressive engine: its image stays as it is and gets no samples; if the key
 ///   changed since that image (the camera moved), the preview is shown instead until the
 ///   engine is resumed.
@@ -117,6 +122,11 @@ pub struct Scheduler {
     preview: Option<FrameKey>,
     /// Key of the active engine's current image or accumulation.
     active: Option<FrameKey>,
+    /// Samples a progressive engine stops at until the full render is started; `None`:
+    /// always the full target.
+    pub preview_spp: Option<u32>,
+    /// The key the full render was started for.
+    full: Option<FrameKey>,
 }
 
 impl Scheduler {
@@ -135,6 +145,10 @@ impl Scheduler {
         // renders them like any change.
         let changing = interacting || !self.last.as_ref().is_some_and(|k| k.eq_except_post(key));
         self.last = Some(key.clone());
+        if !self.full.as_ref().is_some_and(|k| k.eq_except_post(key)) {
+            self.full = None;
+        }
+        let active = self.limited(active);
         let stale = |k: &Option<FrameKey>| !k.as_ref().is_some_and(|k| k.eq_except_post(key));
         let preview_stale = self.preview.as_ref() != Some(key);
         let plan = match active {
@@ -184,9 +198,45 @@ impl Scheduler {
     }
 
     /// Forgets which images are current, so the next frame renders again (e.g. after a
-    /// render error or an engine switch).
+    /// render error or an engine switch). A full render in progress ends too.
     pub fn invalidate(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            preview_spp: self.preview_spp,
+            ..Self::default()
+        };
+    }
+
+    /// Starts the full render for the latest key: a progressive engine goes on to its target
+    /// until the key changes.
+    pub fn start_full(&mut self) {
+        self.full = self.last.clone();
+    }
+
+    /// Whether the full render is on (for the latest key).
+    pub fn is_full(&self) -> bool {
+        self.full.is_some()
+    }
+
+    /// Samples a progressive engine may add up to for now: the preview's when the full
+    /// render isn't on and it is below the target, else `None`.
+    pub fn sample_limit(&self) -> Option<u32> {
+        if self.full.is_some() {
+            None
+        } else {
+            self.preview_spp.map(|n| n.max(1))
+        }
+    }
+
+    /// `kind` as the scheduler sees it: a progressive engine's target lowered to the
+    /// [`Self::sample_limit`].
+    pub fn limited(&self, kind: Option<Kind>) -> Option<Kind> {
+        match (kind, self.sample_limit()) {
+            (Some(Kind::Progressive(p)), Some(limit)) => Some(Kind::Progressive(Progress {
+                target: p.target.min(limit),
+                ..p
+            })),
+            (kind, _) => kind,
+        }
     }
 }
 
@@ -224,6 +274,10 @@ pub struct Shown {
     pub warm_up: Option<Progress>,
     /// Request another frame even without input (accumulation still running).
     pub wants_redraw: bool,
+    /// A progressive engine is on its full render (else it stops at the preview's samples).
+    pub full: bool,
+    /// The active engine was rendered this frame.
+    pub rendered_active: bool,
 }
 
 /// Viewport state: scheduling and the egui texture showing the current output.
@@ -251,7 +305,9 @@ impl Viewport {
             preview,
             mut active,
             paused,
+            preview_spp,
         } = engines;
+        self.scheduler.preview_spp = preview_spp;
         let plan = self
             .scheduler
             .plan(&key, interacting, active.as_deref().map(Kind::of), paused);
@@ -266,6 +322,7 @@ impl Viewport {
                 preview.render(gpu, &input)?;
             }
             if let Some(engine) = active.as_deref_mut() {
+                engine.set_sample_limit(self.scheduler.sample_limit());
                 if plan.reset_active {
                     engine.reset();
                 }
@@ -299,7 +356,9 @@ impl Viewport {
                 Some(Kind::WarmUp(w)) => Some(w),
                 _ => None,
             },
-            wants_redraw: wants_redraw(&plan, kind, paused),
+            wants_redraw: wants_redraw(&plan, self.scheduler.limited(kind), paused),
+            full: self.scheduler.is_full() || self.scheduler.sample_limit().is_none(),
+            rendered_active: plan.render_active,
         })
     }
 
@@ -318,6 +377,17 @@ impl Viewport {
     /// Forgets the current images, e.g. after switching engines.
     pub fn invalidate(&mut self) {
         self.scheduler.invalidate();
+    }
+
+    /// The Render button: a progressive engine goes on past the preview's samples to its
+    /// target, until the view changes (ADR 0056).
+    pub fn start_full_render(&mut self) {
+        self.scheduler.start_full();
+    }
+
+    /// Whether a progressive engine's full render is on for the current view.
+    pub fn is_full_render(&self) -> bool {
+        self.scheduler.is_full()
     }
 
     fn show(
@@ -786,6 +856,60 @@ mod tests {
         // Resumed: continues without a reset.
         let p = s.plan(&key(0.0), false, progress(2), false);
         assert!(p.render_active && !p.reset_active && p.show_active);
+    }
+
+    #[test]
+    fn preview_stops_at_its_samples_until_the_full_render() {
+        let mut s = Scheduler {
+            preview_spp: Some(2),
+            ..Scheduler::default()
+        };
+        s.plan(&key(0.0), false, progress(0), false);
+        assert_eq!(s.sample_limit(), Some(2));
+        let p = s.plan(&key(0.0), false, progress(0), false);
+        assert!(p.reset_active && p.render_active);
+        s.plan(&key(0.0), false, progress(1), false);
+        // At the preview's samples: shown, idle.
+        let p = s.plan(&key(0.0), false, progress(2), false);
+        assert!(p.show_active && !p.render_active);
+        assert!(!wants_redraw(&p, s.limited(progress(2)), false));
+        // Render: no limit, goes on (no reset) to the target.
+        s.start_full();
+        assert!(s.is_full() && s.sample_limit().is_none());
+        let p = s.plan(&key(0.0), false, progress(2), false);
+        assert!(p.render_active && !p.reset_active);
+        assert!(wants_redraw(&p, s.limited(progress(3)), false));
+        // A post change keeps it.
+        let mut agx = key(0.0);
+        agx.scene.post.tonemapper = aktis_scene::Tonemapper::Agx;
+        s.plan(&agx, false, progress(3), false);
+        assert!(s.is_full());
+        // Moving ends it: back to the preview's samples for the new view.
+        s.plan(&key(1.0), true, progress(3), false);
+        assert!(!s.is_full());
+        assert_eq!(s.sample_limit(), Some(2));
+        // Invalidating (a settings change) ends it too, and keeps the preview's samples.
+        s.start_full();
+        s.invalidate();
+        assert!(!s.is_full());
+        assert_eq!(s.preview_spp, Some(2));
+    }
+
+    #[test]
+    fn full_render_started_while_paused_on_a_moved_view_renders_it() {
+        let mut s = Scheduler {
+            preview_spp: Some(2),
+            ..Scheduler::default()
+        };
+        s.plan(&key(0.0), false, progress(0), false);
+        s.plan(&key(0.0), false, progress(0), false);
+        s.plan(&key(1.0), true, progress(2), true);
+        s.plan(&key(1.0), false, progress(2), true);
+        // Render (which also resumes): reset for the new view and go on to the target.
+        s.start_full();
+        let p = s.plan(&key(1.0), false, progress(2), false);
+        assert!(p.reset_active && p.render_active && p.show_active);
+        assert!(s.is_full());
     }
 
     #[test]
