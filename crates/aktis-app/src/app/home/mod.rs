@@ -159,6 +159,8 @@ impl AktisApp {
                 if theme::nav_tab(ui, home.page == Page::Projects, tr().projects).clicked() {
                     home.page = Page::Projects;
                 }
+                ui.add_space(12.0);
+                self.updates_status_ui(ui);
             });
         });
         ui.add_space(14.0);

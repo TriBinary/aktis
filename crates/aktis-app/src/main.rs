@@ -47,6 +47,7 @@ mod strings;
 mod template;
 mod theme;
 mod timeline_panel;
+mod updates;
 mod view_pictures;
 mod viewport;
 mod world_look;
@@ -68,6 +69,10 @@ fn app_icon() -> egui::IconData {
 
 fn main() -> anyhow::Result<()> {
     env_logger::init();
+    // The new version swapping itself in after an update (ADR 0057); never a window.
+    if let Some(code) = aktis_update::finish_from_args(&std::env::args().collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let args = match cli::Command::parse(std::env::args().skip(1)) {
         Ok(cli::Command::Window(a)) if a.help => {
             print!("{}", cli::USAGE);

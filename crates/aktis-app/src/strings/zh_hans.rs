@@ -911,4 +911,21 @@ pub(crate) const ZH_HANS: Strings = Strings {
     rule_of_thirds: "三分法",
     golden_ratio: "黄金比例",
     centre_cross: "中心十字",
+
+    // updates (app/updates.rs, menus)
+    updates: "更新",
+    check_now: "立即检查",
+    check_automatically: "自动检查",
+    beta_versions: "测试版",
+    restart_to_update: "重启以更新",
+    restart_to_update_2: "重启以更新",
+    check_for_updates: "检查更新？",
+    aktis_asks_github_once_a_day: "Aktis 每天向 GitHub 查询一次。",
+    check: "检查",
+    dont_check: "不检查",
+    downloading_version: "正在下载 {version}… {percent} %",
+    aktis_version: "Aktis {version}",
+    aktis_version_is_out: "Aktis {version} 已发布",
+    up_to_date: "已是最新版本",
+    update_failed_error: "更新失败：{error}",
 };

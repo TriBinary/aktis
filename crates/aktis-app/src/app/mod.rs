@@ -59,6 +59,7 @@ mod move_area;
 mod recovery;
 mod session;
 mod tabs;
+mod updates;
 mod workspace;
 
 /// Which screen fills the window (ADR 0022).
@@ -202,6 +203,8 @@ struct Saved {
     layouts: crate::layout::Layouts,
     /// The UI's language (M21 task 9); missing = English.
     lang: crate::strings::Lang,
+    /// App updates: whether to check, the channel, the last check (ADR 0057).
+    updates: crate::updates::UpdatePrefs,
 }
 
 impl Saved {
@@ -606,6 +609,8 @@ pub struct AktisApp {
     ffmpeg_choice: Option<PathBuf>,
     /// The ffmpeg in use, or why there is none.
     ffmpeg: Result<Ffmpeg, String>,
+    /// App updates (ADR 0057).
+    updates: crate::updates::Updates,
 }
 
 /// Cursor grab while looking around. winit can lock the cursor in place on macOS; Windows
@@ -771,6 +776,7 @@ impl AktisApp {
             allow_close: false,
             ffmpeg: ffmpeg::find(saved.ffmpeg_path.as_deref()),
             ffmpeg_choice: saved.ffmpeg_path,
+            updates: crate::updates::Updates::new(saved.updates),
         };
         match &app.ffmpeg {
             Ok(f) => log::info!("ffmpeg {} at {}", f.version, f.path.display()),
@@ -1077,8 +1083,14 @@ impl eframe::App for AktisApp {
             reduce_motion: self.reduce_motion,
             layouts: self.layouts.clone(),
             lang: crate::strings::lang(),
+            updates: self.updates.prefs.clone(),
         };
         eframe::set_value(storage, STORAGE_KEY, &saved);
+    }
+
+    fn on_exit(&mut self) {
+        // A ready update is applied now (ADR 0057).
+        self.updates.on_exit();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1095,6 +1107,7 @@ impl eframe::App for AktisApp {
         self.quit_ui(ui.ctx());
         self.quit_unsaved_ui(ui.ctx());
         self.recovery_ui(ui.ctx());
+        self.updates_tick(ui.ctx());
         self.autosave_tick();
         // The queue runs whichever screen is shown: its job belongs to the session.
         self.step_queue(ui.ctx());

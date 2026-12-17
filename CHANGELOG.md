@@ -8,6 +8,14 @@ uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- App updates: Aktis can check for new versions once a day (it asks the first time),
+  download them in the background and install them when you quit, or at once with
+  **Restart to update**. Edit › Updates has Check Now, Check automatically and Beta
+  versions. Updates are signed, so they can come from GitHub now and from mirrors later.
+  On macOS and with the portable Windows folder, the app needs write access to its own
+  folder; otherwise it opens the download for you. Builds made before this change don't
+  update themselves: install this release by hand once.
+
 - Viewport: F (or the new Frame button) brings the loaded area back into view, keys 1–4
   jump to the isometric corners and 5 to a top-down map view with north up. An
   orthographic camera shows a compass.

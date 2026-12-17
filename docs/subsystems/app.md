@@ -230,7 +230,7 @@ pack's option labels (the pack's `lang/zh_cn.lang`, falling back to `en_us.lang`
 | Module | Does |
 |---|---|
 | `theme.rs` | The Graphite theme: colour tokens, bundled fonts, type scale, egui style, shared widgets (see "Theme"), motion helpers and Reduce motion (see "Motion"), focus rings (see "Focus and screen readers") |
-| `main.rs` | Parses arguments, starts listening for Finder's "open documents" events, sets up eframe with the adapter's full wgpu limits, starts the app |
+| `main.rs` | Runs `--finish-update` (the swap after an update, `aktis-update`) before anything else, parses arguments, starts listening for Finder's "open documents" events, sets up eframe with the adapter's full wgpu limits, starts the app |
 | `open_documents.rs` | Opening from Finder (M23 task 4, ADR 0047): on macOS an Apple-event handler queues double-clicked projects' paths; `take` hands them to the app |
 | `menu_bar.rs` | Menus (M23 task 6): `MenuAction`, `MenuState` (what's greyed and checked), and on macOS `MenuBar`, the system menu bar built with `muda` |
 | `app/workspace/menus.rs` | The File, Edit and Window menus in the workspace bar (not macOS), the menu state each frame, the native bar's tick, and running a `MenuAction` |
@@ -285,6 +285,8 @@ pack's option labels (the pack's `lang/zh_cn.lang`, falling back to `en_us.lang`
 | `history.rs` | Undo/redo: snapshots of the base scene, timeline, canvas, views and variants, one step per finished edit |
 | `timeline_panel.rs` | The bottom panel: tab bar, header, dope sheet (ruler, groups, rows, painted keys and icons), the stopwatch-off dialog |
 | `viewport.rs` | Schedules and renders the engines at the panel's pixel size and shows the output in egui |
+| `updates.rs` | App updates (ADR 0057): `Updates` (the daily check and download on a worker thread, Restart, applying the update on exit), `UpdatePrefs` (saved); see [updates.md](updates.md) |
+| `app/updates.rs` | The "Check for updates?" question on Home's first start and the update's status on Home's banner row (Restart to update, Open) |
 | `skins.rs` | Player-head skins (M16 task 4) and drawn players' skins (M17): which skins a world's heads and players need, the skin cache, lookups and downloads (`gather`, `Http`), the Download switch (see "Player-head skins") |
 | `shader_pack.rs` | Shader packs: `ShaderPackChoice` (saved per instance), `PackWorld` (the loaded world kept on the CPU: blocks, entities, assets, sun and moon; every engine's geometry is meshed from it), the background build (`ShaderPacks::sync` / `poll`, keyed by pack, option values and world version), the Render panel section and image names |
 | `pack_options.rs` | The shader-pack options panel (M19 task 1): screens, breadcrumb, profiles, checkboxes, dropdowns and sliders over the built pack's `OptionMenu`; `set_value` and `valid_path` |
@@ -563,6 +565,7 @@ eframe storage (macOS `~/Library/Application Support/Aktis/app.ron`, Windows
 | `mode`, `views` | The open project's mode and an Image project's views |
 | `home` | Home's `view` (`Grid` or `List`) and `sort` (`LastOpened` or `Name`) |
 | `reduce_motion` | Edit › Reduce motion; missing = `false` |
+| `updates` | App updates (ADR 0057): `check` (`None` until the first-start question is answered, then `Some(true/false)`), `channel` (`Stable`/`Beta`; missing = the running version's), `last_check` (Unix seconds); missing = ask |
 | `lang` | M21 task 9: the UI's language (`En`, or `ZhHans` since M23 task 5); missing = English |
 | `layouts` | M21 task 7a: the docked workspace's layout per mode (`image`, `video`; `egui_dock` trees) and `version`; missing or another version = the default layouts (see "Workspace layout") |
 | `autosave_era` | `true` from M9 task 9 on: the session's scene, timeline, canvas and output are no longer restored at start-up (the project file is). Missing in older state, whose untitled session is restored once |
@@ -610,7 +613,7 @@ with `muda`, and the workspace bar has none. Both kinds run the same `MenuAction
 |---|---|
 | Aktis (macOS only) | About Aktis, Hide Aktis ⌘H, Hide Others ⌥⌘H, Show All, Quit Aktis ⌘Q |
 | File | See "Project files" |
-| Edit | Undo ⌘Z, Redo ⇧⌘Z, Reduce motion, Language › English / 简体中文 |
+| Edit | Undo ⌘Z, Redo ⇧⌘Z, Reduce motion, Language › English / 简体中文, Updates › Check Now / Check automatically / Beta versions / Restart to Update (ADR 0057; greyed in builds that don't update, Restart only when an update is ready) |
 | Window | Minimize ⌘M (macOS only), the closable panes (checked when open), Reset Layout |
 
 - **Greyed (macOS):** on Home, Home, Open Structure…, Copy Settings From…, Save as

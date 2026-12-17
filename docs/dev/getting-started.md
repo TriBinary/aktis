@@ -35,6 +35,10 @@ cargo run --release -- --jar "$P/libraries/com/mojang/minecraft/26.3/minecraft-2
 
 `aktis --help` lists all flags; controls are in `docs/subsystems/app.md`.
 
+Local builds never check for or install app updates: only the release workflow's builds
+(`AKTIS_RELEASE=1` at build time) do. To try the updater against a local mirror, run with
+`AKTIS_UPDATE_SOURCES=http://127.0.0.1:8000` (see `docs/subsystems/updates.md`).
+
 ## Checks (same as CI)
 
 ```sh

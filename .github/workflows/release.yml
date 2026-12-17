@@ -134,6 +134,9 @@ jobs:
           key: dxc-${{ hashFiles('crates/aktis-render/build.rs') }}
       # `denoise` is a default feature; OIDN_DIR above replaces .cargo/config.toml's.
       - name: Build
+        env:
+          # Release builds install updates (ADR 0057); other builds only announce them.
+          AKTIS_RELEASE: "1"
         run: cargo build --release --locked -p aktis-app --target ${{ matrix.target }}
       # macOS: Aktis.app in a .dmg (ADR 0021).
       - name: Package (macOS .dmg)
@@ -203,6 +206,32 @@ jobs:
           # The LGPL source of the bundled ffmpeg travels with the binaries (ADR 0024).
           cp "$(scripts/build-ffmpeg.sh source)" release/
           cd release && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      # The signed update manifest installed apps read (ADR 0057). Without the signing key
+      # the release still publishes, but installed apps aren't offered it.
+      - name: Update manifest (signed)
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::warning::No UPDATE_SIGNING_KEY secret: this release has no update manifest."
+            exit 0
+          fi
+          # The key the app checks with: the first one in crates/aktis-update/src/keys.rs.
+          pubkey=$(grep -oE '"RW[A-Za-z0-9+/=]{50,}"' crates/aktis-update/src/keys.rs | head -1 | tr -d '"')
+          if [ -z "$pubkey" ]; then
+            echo "::error::crates/aktis-update/src/keys.rs has no public key to check the signature with."
+            exit 1
+          fi
+          sudo apt-get install -y --no-install-recommends minisign > /dev/null
+          scripts/update-manifest.sh "$VERSION" artifacts/notes/notes.md release \
+            "https://github.com/${{ github.repository }}/releases/tag/v$VERSION" > release/aktis-update.json
+          key="$RUNNER_TEMP/update.key"
+          printf '%s\n' "$UPDATE_SIGNING_KEY" > "$key"
+          minisign -S -s "$key" -m release/aktis-update.json -t "aktis $VERSION"
+          rm -f "$key"
+          minisign -V -P "$pubkey" -m release/aktis-update.json
+          cat release/aktis-update.json
       - uses: softprops/action-gh-release@v3
         with:
           name: Aktis v${{ needs.prepare.outputs.version }}

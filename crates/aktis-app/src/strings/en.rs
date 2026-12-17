@@ -906,4 +906,21 @@ strings! {
     rule_of_thirds: "Rule of thirds",
     golden_ratio: "Golden ratio",
     centre_cross: "Centre cross",
+
+    // updates (app/updates.rs, menus)
+    updates: "Updates",
+    check_now: "Check Now",
+    check_automatically: "Check automatically",
+    beta_versions: "Beta versions",
+    restart_to_update: "Restart to update",
+    restart_to_update_2: "Restart to Update",
+    check_for_updates: "Check for updates?",
+    aktis_asks_github_once_a_day: "Aktis asks GitHub once a day.",
+    check: "Check",
+    dont_check: "Don't check",
+    downloading_version: "Downloading {version}… {percent} %",
+    aktis_version: "Aktis {version}",
+    aktis_version_is_out: "Aktis {version} is out",
+    up_to_date: "Up to date",
+    update_failed_error: "Update failed: {error}",
 }

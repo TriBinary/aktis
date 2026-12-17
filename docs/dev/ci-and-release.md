@@ -5,7 +5,7 @@
 | Workflow | Trigger | What it does |
 |---|---|---|
 | `ci.yml` | push to `main`, every PR | `fmt --check`, `clippy -D warnings`, `test` (`--no-fail-fast`: one run shows every failing test binary; images a failed GPU comparison saves in `target/tmp` are uploaded as `failed-images-<OS>`) and `cargo doc` (`RUSTDOCFLAGS=-D warnings`) on **macOS (arm64)** and **Windows (x64)**, with the default `denoise` feature (the OIDN download in `.oidn/` is cached, and on Windows the DXC download in `.dxc/`, ADR 0055), plus clippy with `--no-default-features`; job `ffmpeg` builds the bundled LGPL ffmpeg (`scripts/build-ffmpeg.sh`, cached; MSYS2 on Windows) and runs the encode test with it (`AKTIS_TEST_FFMPEG`); docs check on PRs. The tests build glslang from source for `shaderc` (CMake and Python come with the runners; `Swatinem/rust-cache` keeps the build) |
-| `release.yml` | push of tag `v*.*.*` (**upstream only**); manual run (dry run, any fork) | Builds release binaries (the denoiser is a default feature) and the LGPL ffmpeg, packages them with the OIDN runtime (a `.dmg` on macOS, an installer `.exe` and a `.zip` on Windows), creates a GitHub Release with notes taken from `CHANGELOG.md` and attaches the ffmpeg source archive. A dry run builds and packages every platform as workflow artifacts (`aktis-<version>-dryrun-…`) and publishes nothing |
+| `release.yml` | push of tag `v*.*.*` (**upstream only**); manual run (dry run, any fork) | Builds release binaries (the denoiser is a default feature) and the LGPL ffmpeg, packages them with the OIDN runtime (a `.dmg` on macOS, an installer `.exe` and a `.zip` on Windows), creates a GitHub Release with notes taken from `CHANGELOG.md`, attaches the ffmpeg source archive and the signed update manifest (ADR 0057). A dry run builds and packages every platform as workflow artifacts (`aktis-<version>-dryrun-…`) and publishes nothing |
 
 Forks run CI too (useful before opening a PR), but `release.yml` is skipped unless
 `github.repository == 'TriBinary/aktis'`.
@@ -27,6 +27,7 @@ Packaging is described in ADR 0021; the bundled ffmpeg in ADR 0024.
 | Windows x64 | `x86_64-pc-windows-msvc` | `aktis-<version>-windows-x64-setup.exe` (installer) |
 | Windows x64 | `x86_64-pc-windows-msvc` | `aktis-<version>-windows-x64.zip` (portable) |
 | All | | `ffmpeg-9.1.tar.xz`: the exact source of the bundled ffmpeg (LGPL) |
+| All | | `aktis-update.json` and `aktis-update.json.minisig`: the signed update manifest installed apps read (only with the `UPDATE_SIGNING_KEY` secret; see "App updates") |
 
 Every package carries the binary, `README.md`, `CHANGELOG.md`, the licences, and the
 Intel Open Image Denoise runtime (`scripts/bundle-oidn.sh`, ADR 0011): the OIDN core and
@@ -146,6 +147,35 @@ package. For example, mount the `.dmg` and run
 `denoiser: Open Image Denoise 2.5.1 (CPU)` and `ffmpeg 9.1 at …/Aktis.app/Contents/MacOS/ffmpeg`.
 On Windows, run the installer and start Aktis from the Start menu; the Output section's
 ffmpeg line shows 9.1 with the install folder's `ffmpeg.exe` on hover.
+
+## App updates
+
+Installed apps find new releases through `aktis-update.json`, a list of each package's
+size and SHA-256 signed with minisign (ADR 0057, [updates.md](../subsystems/updates.md)).
+
+- The build step sets `AKTIS_RELEASE=1`: only those binaries install updates.
+- The publish job writes the manifest with `scripts/update-manifest.sh`, signs it with the
+  `UPDATE_SIGNING_KEY` secret (`minisign` from apt), checks the signature against the first
+  key in `crates/aktis-update/src/keys.rs`, and attaches both files. Without the secret
+  it warns and publishes the release without them. With the secret but no key in
+  `keys.rs`, it fails.
+- `scripts/aktis.iss` restarts the app after a silent install run with `/RELAUNCH=1`.
+
+### Update signing key
+
+One-time setup by the maintainer (keep `aktis-update.key` offline as well; a lost key
+means users must install the next release by hand):
+
+```sh
+minisign -G -W -p aktis-update.pub -s aktis-update.key   # -W: no password, for CI
+```
+
+1. Put the second line of `aktis-update.pub` (it starts with `RW`) in `PUBLIC_KEYS` in
+   `crates/aktis-update/src/keys.rs`, and release that.
+2. Add the whole of `aktis-update.key` as the repository secret `UPDATE_SIGNING_KEY`
+   (upstream only).
+3. To change keys, list the old and new public keys for one release, then switch the
+   secret, then drop the old key from `keys.rs`.
 
 ## Dependabot
 
