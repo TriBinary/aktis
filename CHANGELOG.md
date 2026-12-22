@@ -15,6 +15,7 @@ uses [Semantic Versioning](https://semver.org/).
 
 - The build, broken when `wgpu` and `naga` moved to 31 ahead of eframe. Dependabot no longer
   proposes major updates of these two.
+- Two shader-pack GPU tests that sometimes failed because they shared a temp folder.
 
 ## [0.2.1] - 2026-12-17
 
