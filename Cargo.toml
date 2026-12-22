@@ -24,14 +24,15 @@ aktis-sp = { path = "crates/aktis-sp" }
 aktis-update = { path = "crates/aktis-update" }
 
 # --- GPU & UI ---
-# wgpu must stay on the same major version that eframe uses (egui-wgpu shares the device).
-wgpu = "31"
+# wgpu and naga must stay on the major version eframe uses (egui-wgpu shares the device);
+# eframe 0.38 uses wgpu 30. Dependabot ignores their major updates (.github/dependabot.yml).
+wgpu = "30"
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "persistence"] }
 # monochrome_emoji_fonts: the symbols the UI draws (⏶ ⏷ ✕ ⚠ ▲ ▼); without it they are boxes.
 egui = { version = "0.38", features = ["monochrome_emoji_fonts"] }
-# Dockable workspace panels (ADR 0048); 0.22 is the release for egui 0.37.
+# Dockable workspace panels (ADR 0048); 0.23 is the release for egui 0.38.
 egui_dock = { version = "0.23", features = ["serde"] }
-naga = "31"
+naga = "30"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "1"
 

@@ -77,11 +77,8 @@ const FULL_VSH: &str = "#version 120\nvarying vec2 texcoord;\nvoid main() { gl_P
 struct ResourcePack(PathBuf);
 
 impl ResourcePack {
-    fn new() -> Self {
-        Self::named("runner")
-    }
-
-    /// A resource pack in its own temp folder (tests run in parallel).
+    /// A resource pack in its own temp folder. Tests run in parallel, so each needs its own
+    /// `tag`: sharing one lets a test delete the files another is reading.
     fn named(tag: &str) -> Self {
         let root = std::env::temp_dir().join(format!("aktis-sp-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -172,7 +169,7 @@ fn a_handmade_pack_runs_every_stage() {
         return;
     };
     // World: stone above the eye, water below it, glass to one side.
-    let rp = ResourcePack::new();
+    let rp = ResourcePack::named("stages");
     let mut stack = AssetStack::new();
     stack.push(AssetSource::ResourcePack(rp.0.clone())).unwrap();
     let mut grid = BlockGrid::new(Selection::new(IVec3::new(-8, -4, -8), IVec3::new(7, 11, 7)));
@@ -960,7 +957,7 @@ fn updating_changed_chunks_renders_like_a_fresh_upload() {
         eprintln!("no GPU adapter; skipping");
         return;
     };
-    let rp = ResourcePack::new();
+    let rp = ResourcePack::named("update");
     let mut stack = AssetStack::new();
     stack.push(AssetSource::ResourcePack(rp.0.clone())).unwrap();
     let mut grid = BlockGrid::new(Selection::new(

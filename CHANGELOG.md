@@ -6,6 +6,17 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Updated dependencies: egui and eframe 0.38, `egui_dock` 0.23, zstd 0.14, base64 0.23.
+  `wgpu` and `naga` stay on 30, the version eframe 0.38 uses.
+
+### Fixed
+
+- The build, broken when `wgpu` and `naga` moved to 31 ahead of eframe. Dependabot no longer
+  proposes major updates of these two.
+- Two shader-pack GPU tests that sometimes failed because they shared a temp folder.
+
 ## [0.2.1] - 2026-12-17
 
 App updates (M23 task 8) and viewport work: Aktis can update itself from signed releases,

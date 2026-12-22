@@ -136,7 +136,7 @@ fn view_picture_ui(
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     match texture {
         Some(t) => {
-            let size = t.size_vec2();
+            let size = t.resolution_vec2();
             let fit = (VIEW_PICTURE.x / size.x).min(VIEW_PICTURE.y / size.y);
             let inner = egui::Rect::from_center_size(rect.center(), size * fit);
             ui.painter().rect_filled(rect, 0.0, theme::FIELD);
@@ -1116,7 +1116,7 @@ impl AktisApp {
         let Some(tex) = self.full_texture(&ctx, file) else {
             return;
         };
-        let size = tex.size();
+        let size = tex.resolution();
         let image_rect =
             crate::viewport::frame_guide(rect, (size[0] as u32, size[1] as u32)).unwrap_or(rect);
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
@@ -1147,7 +1147,7 @@ impl AktisApp {
         let (Some(ta), Some(tb)) = (self.full_texture(&ctx, a), self.full_texture(&ctx, b)) else {
             return;
         };
-        let size = ta.size();
+        let size = ta.resolution();
         let frame =
             crate::viewport::frame_guide(rect, (size[0] as u32, size[1] as u32)).unwrap_or(rect);
         let mut split = split;

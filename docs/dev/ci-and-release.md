@@ -179,8 +179,10 @@ minisign -G -W -p aktis-update.pub -s aktis-update.key   # -W: no password, for 
 
 ## Dependabot
 
-`.github/dependabot.yml` opens weekly PRs for Cargo and GitHub Actions updates. Remember that
-`wgpu` and `naga` must stay on the major version `eframe` uses, and an `oidn` bump must
-come with the matching OIDN version and digests in `scripts/fetch-oidn.sh` and
+`.github/dependabot.yml` opens weekly PRs for Cargo and GitHub Actions updates. `wgpu` and
+`naga` must stay on the major version `eframe` uses, so Dependabot ignores their major
+updates: bump them by hand together with the `eframe` release that moves to the new wgpu.
+After a bump, `cargo tree -i wgpu` must show one version (it reports an ambiguity if there
+are two). An `oidn` bump must come with the matching OIDN version and digests in `scripts/fetch-oidn.sh` and
 `crates/aktis-pt/build.rs`. FFmpeg isn't a Cargo dependency: bump it by hand in
 `scripts/build-ffmpeg.sh` (version and SHA-256).

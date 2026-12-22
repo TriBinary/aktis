@@ -208,7 +208,7 @@ fn apply(style: &mut egui::Style) {
     v.faint_bg_color = Color32::from_rgb(0x11, 0x11, 0x13);
     v.extreme_bg_color = FIELD;
     v.text_edit_bg_color = Some(FIELD);
-    v.code_bg_color = FIELD;
+    v.code.bg_color = FIELD;
     v.warn_fg_color = WARN;
     v.error_fg_color = ERROR;
     v.window_corner_radius = CornerRadius::ZERO;
@@ -221,7 +221,8 @@ fn apply(style: &mut egui::Style) {
     v.popup_shadow = Shadow::NONE;
     v.collapsing_header_frame = false;
     v.indent_has_left_vline = false;
-    v.striped = false;
+    v.grid.striped = false;
+    v.table.striped = false;
     v.slider_trailing_fill = true;
     v.handle_shape = egui::style::HandleShape::Rect { aspect_ratio: 0.5 };
     v.text_cursor.stroke = Stroke::new(1.0, INK);
