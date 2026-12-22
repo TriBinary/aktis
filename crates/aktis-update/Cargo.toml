@@ -1,0 +1,31 @@
+[package]
+name = "aktis-update"
+description = "App updates for Aktis: signed manifests, update sources and mirrors, download, install"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+log.workspace = true
+ureq.workspace = true
+minisign-verify.workspace = true
+semver.workspace = true
+ring.workspace = true
+# The portable Windows `.zip` is unpacked in place.
+zip.workspace = true
+# `--finish-update` waits for the old app's process to end.
+sysinfo.workspace = true
+
+[dev-dependencies]
+# The tests write `.minisig` files signed with a throwaway key.
+base64.workspace = true

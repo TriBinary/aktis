@@ -122,6 +122,7 @@ crates/
   aktis-render/         shared wgpu context, RenderEngine trait, world upload, readback
   aktis-pt/             path-tracing engine (compute shaders)
   aktis-sp/             shader-pack engine (OptiFine/Iris pipeline)
+  aktis-update/         app updates: signed manifest, sources/mirrors, download, install (ADR 0057)
   aktis-app/            egui desktop app, binary name `aktis`
 docs/                   documentation system (index: docs/README.md)
 scripts/                build/release helpers (OIDN download and bundling, ADR 0011; .dmg and installer packaging, ADR 0021; app icons)
@@ -130,7 +131,7 @@ scripts/                build/release helpers (OIDN download and bundling, ADR 0
 
 Dependency direction (no cycles, no shortcuts):
 `app → {pt, sp} → render → {scene, world} → assets`. The app may depend on any crate. The
-engines never depend on each other.
+engines never depend on each other. `aktis-update` stands alone and only the app uses it.
 
 ## 7. Code conventions
 

@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/aktis-app"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
@@ -21,6 +21,7 @@ aktis-render = { path = "crates/aktis-render" }
 # default-features = false: aktis-app turns `denoise` on through its own default feature.
 aktis-pt = { path = "crates/aktis-pt", default-features = false }
 aktis-sp = { path = "crates/aktis-sp" }
+aktis-update = { path = "crates/aktis-update" }
 
 # --- GPU & UI ---
 # wgpu must stay on the same major version that eframe uses (egui-wgpu shares the device).
@@ -70,6 +71,12 @@ base64 = "0.22"
 # Downloading player-head skins when the user turns it on (M16 task 4); rustls, no OpenSSL.
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 rfd = "0.18"
+# App updates (ADR 0057): minisign signatures on the update manifest (Ed25519, no other
+# dependencies), version comparison, and SHA-256 of downloads (ring: the release rustls
+# already pulls in).
+minisign-verify = "0.3"
+semver = "1"
+ring = "0.17"
 # Move project folders to the Trash / Recycle Bin from the Home screen (M9 task 4).
 trash = "5"
 # Total system RAM for the memory budget's Auto setting (ADR 0020); only the memory part.

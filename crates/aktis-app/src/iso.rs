@@ -90,9 +90,22 @@ pub fn diorama(scene: &mut Scene, area: Selection, aspect: f32) {
     let back = DISTANCE.max((hi - lo).length() * 0.5 + 16.0);
     let forward = c.forward();
     c.position = centre - forward * back;
-    // The view height that shows every corner of the box.
-    let right = forward.cross(Vec3::Y).normalize();
-    let up = right.cross(forward);
+    c.ortho_height = fit_height(&c, lo, hi, aspect);
+    scene.camera = c;
+    scene.clip = Clip {
+        enabled: true,
+        min: area.min.as_vec3(),
+        max: area.max.as_vec3(),
+    };
+    scene.sky.transparent = true;
+}
+
+/// The orthographic view height at which `camera`'s view (its direction, roll included)
+/// shows every corner of the box `lo..hi` round its centre on a canvas of `aspect` (width /
+/// height), with a little room, within the Camera tab's range.
+pub fn fit_height(camera: &Camera, lo: Vec3, hi: Vec3, aspect: f32) -> f32 {
+    let centre = (lo + hi) * 0.5;
+    let (_, right, up) = camera.basis();
     let (mut w, mut h) = (0.0f32, 0.0f32);
     for i in 0..8 {
         let corner = Vec3::new(
@@ -108,15 +121,19 @@ pub fn diorama(scene: &mut Scene, area: Selection, aspect: f32) {
     } else {
         1.0
     };
-    c.ortho_height =
-        (h.max(w / aspect) * DIORAMA_MARGIN).clamp(aktis_scene::MIN_ORTHO_HEIGHT, MAX_ORTHO_HEIGHT);
-    scene.camera = c;
-    scene.clip = Clip {
-        enabled: true,
-        min: area.min.as_vec3(),
-        max: area.max.as_vec3(),
-    };
-    scene.sky.transparent = true;
+    (h.max(w / aspect) * DIORAMA_MARGIN).clamp(aktis_scene::MIN_ORTHO_HEIGHT, MAX_ORTHO_HEIGHT)
+}
+
+/// `camera` turned into a straight-down orthographic map view (north at the top) centred
+/// on `target`, [`DISTANCE`] blocks above it. Height, lens and the rest stay.
+pub fn top_down(camera: &Camera, target: Vec3) -> Camera {
+    let mut c = camera.clone();
+    c.projection = Projection::Orthographic;
+    c.yaw = 180.0;
+    c.pitch = crate::fly::MAX_PITCH;
+    c.roll = 0.0;
+    c.position = target - c.forward() * DISTANCE;
+    c
 }
 
 /// The point a preset should keep in view: the first block along `camera`'s view axis, or

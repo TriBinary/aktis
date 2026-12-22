@@ -58,3 +58,12 @@ Name: "{autodesktop}\Aktis"; Filename: "{app}\aktis.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\aktis.exe"; Description: "{cm:LaunchProgram,Aktis}"; Flags: nowait postinstall skipifsilent
+; The app's own update runs this installer silently with /RELAUNCH=1 to be started again
+; afterwards (ADR 0057).
+Filename: "{app}\aktis.exe"; Flags: nowait; Check: RelaunchAfterUpdate
+
+[Code]
+function RelaunchAfterUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;

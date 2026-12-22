@@ -3,6 +3,7 @@
 | Term | Meaning |
 |---|---|
 | **Back project** | An open project that isn't in front: its state is kept on the CPU and its world unloaded until its tab is clicked (`tabs::BackProject`, ADR 0049). |
+| **Update manifest** | `aktis-update.json`, attached to each release and signed with minisign: the version, notes and each package's file, size and SHA-256. Installed apps trust it only when the signature matches a key compiled into `aktis-update` (ADR 0057). |
 | **Client jar** | The Minecraft Java Edition client (vanilla: `versions/<v>/<v>.jar`; Prism and MultiMC forks: `libraries/com/mojang/minecraft/<v>/minecraft-<v>-client.jar`; CurseForge: `Install/versions/<v>/<v>.jar`; Modrinth App: `meta/versions/<v>/<v>.jar`); a zip with vanilla assets. |
 | **Game instance** | A game folder (`saves/`, `resourcepacks/`) plus the client jar of its version (`aktis_assets::GameInstance`). One per version for vanilla, one per instance or profile for the other launchers (Prism, MultiMC forks, CurseForge, Modrinth App). |
 | **Flattening** | The 1.13 change (data version 1451) from numeric block ids to named block states. Aktis reads saves from 1.2 on: 1.13–1.17 chunks are converted to the 1.18+ layout (`aktis_world::legacy`, M18 task 7), older ones through a numeric id table (M22 task 8). |
@@ -186,6 +187,8 @@
 | **Recent projects** | The list of recently opened or saved projects in `app.ron` that the Home screen shows (`recent::Recents`, M9). |
 | **Canvas** | A project's image size in pixels (`[canvas]`, M9), changed from the header's canvas chip; replaces the output resolution. Video canvases have even sides. |
 | **Workspace** | The layout for the open project, one per mode (M9, Planned). |
+| **Preview samples** | The few samples per pixel the viewport's path tracer renders once the camera stops (Render › Preview, 16 by default), before Render asks for the full target (ADR 0056). |
+| **Full render** | The viewport's path tracer going on past the preview samples to the target for the current view, after the Render button; any view change ends it (ADR 0056). |
 | **Preview scale** | The fraction of the canvas (25 / 50 / 100 %) the viewport's engines render at (M9 task 6); replaces Render size. |
 | **View** | A saved camera position in an Image project, shown in the left panel (M9 task 8), with a small picture (M21 task 2). |
 | **Template** | A project's settings saved under a name (File › Save as Template…, M21 task 3) as a project folder in the settings folder's `templates/`; the New Project dialog's Start from lists them. |

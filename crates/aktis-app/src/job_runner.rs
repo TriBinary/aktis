@@ -522,6 +522,8 @@ impl JobRunner {
         if spec.engine == EngineChoice::PathTracer {
             saved_pt = Some((engines.pt.settings.clone(), engines.pt.frame_budget()));
             engines.pt.set_frame_budget(None);
+            // The viewport's preview limit doesn't apply to jobs (it sets it again each frame).
+            engines.pt.set_sample_limit(None);
             engines.pt.set_seed_offset(spec.seed_offset);
             let s = &mut engines.pt.settings;
             s.view = PtView::Path;

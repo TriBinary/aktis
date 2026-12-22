@@ -8,6 +8,7 @@
 | `aktis-render` | lib | wgpu context, `RenderEngine` trait, frame clock, camera math, CPU meshing with biome tints, preview engine with the camera-path overlay and sky background, daylight sky models (`sky`), the shared wave model (`water`, M13), far-terrain colours and mesh, readback, PNG export | scene, world, assets | Working (trait, frame clock, camera, meshing incl. fluids and entities, fog math, sky models, preview with far terrain and sky background, path overlay, readback, export) |
 | `aktis-pt` | lib | Path-tracing engine | render, scene, world, assets (+ `oidn` with feature `denoise`) | Working (quad grid, GPU traversal, path + debug views, Preetham and Nishita skies, LabPBR materials, glowing blocks as lights, water, fog, denoising, far terrain) |
 | `aktis-sp` | lib | Shader-pack engine | render, scene, world, assets (+ `shaderc`, `naga`) | Working (BSL with shadows and Complementary render; shadow pass, custom textures, far terrain through Distant Horizons programs; pack options and their menu, M19) |
+| `aktis-update` | lib | App updates: signed update manifest, sources (GitHub, mirrors), download with hash check, staging and the `--finish-update` swap ([updates.md](../subsystems/updates.md), ADR 0057) | — | In progress (code and tests done; no signing key yet) |
 | `aktis-app` | bin `aktis` | egui desktop app | all | Working (project panel, background loading, preview, path tracer, shader packs, project files, timeline and playback, render queue, video through ffmpeg, memory budget, re-centring; M9: Home screen, Image and Video projects with their own workspaces, project folders, autosave) |
 
 ## Rules
@@ -16,4 +17,6 @@
   `aktis-render`.
 - Only `aktis-app` may depend on `eframe`/`egui`.
 - Only `aktis-render` and the engines may depend on `wgpu`.
+- Only `aktis-update` and `aktis-app` open network connections (`ureq`); only the app
+  depends on `aktis-update`.
 - New crates need an ADR and an entry here.

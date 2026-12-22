@@ -222,40 +222,68 @@ impl AktisApp {
         let response = ui.allocate_rect(rect, egui::Sense::click_and_drag());
         let ctx = ui.ctx().clone();
 
-        // Input → camera.
-        let (keys, raw_dt, scroll) = ui.input(|i| {
+        // The image's place in the viewport (input needs it for the cursor).
+        let max_dim = self.session.gpu.device.limits().max_texture_dimension_2d;
+        let size = self.canvas.preview_size(self.preview_scale, max_dim);
+        let (image_rect, smooth) =
+            crate::viewport::display(rect, ctx.pixels_per_point(), size, true);
+
+        // Input → camera. An orthographic camera gets map controls (`fly.rs`).
+        let (keys, raw_dt, scroll, hover, view_key) = ui.input(|i| {
             (
                 MoveKeys::from_input(i),
                 i.unstable_dt,
                 i.smooth_scroll_delta.y,
+                i.pointer.hover_pos(),
+                ViewKey::from_input(i),
             )
         });
         let dt = raw_dt.min(0.1);
-        let keys = if ctx.egui_wants_keyboard_input() {
-            MoveKeys::default()
-        } else {
-            keys
-        };
-        let looking = self.mouse_look(&ctx, &response);
+        let typing = ctx.egui_wants_keyboard_input();
+        let keys = if typing { MoveKeys::default() } else { keys };
+        let camera = self.shown_scene().camera;
+        let ortho = camera.projection == Projection::Orthographic;
+        let looking = self.mouse_look(&ctx, &response, ortho);
         if response.hovered() && scroll != 0.0 {
-            self.fly.scroll(scroll);
+            let zoom_keyed = self
+                .timeline
+                .track(Property::CameraOrthoHeight)
+                .is_some_and(|t| t.enabled);
+            match hover {
+                Some(cursor) if ortho && !zoom_keyed => {
+                    let window = image_window(cursor, image_rect, size, &camera);
+                    self.fly_camera(|_, c| FlyCamera::zoom_ortho(c, scroll, window));
+                }
+                _ => self.fly.scroll(scroll),
+            }
+        }
+        let panning = ortho && response.dragged_by(egui::PointerButton::Middle);
+        if panning {
+            let delta = response.drag_delta();
+            let height = image_rect.height();
+            self.fly_camera(|_, c| FlyCamera::pan_ortho(c, delta, height));
         }
         let moving = keys.any();
         if moving {
-            self.fly_camera(|fly, camera| fly.step(camera, keys, dt));
+            self.fly_camera(|fly, camera| {
+                if camera.projection == Projection::Orthographic {
+                    FlyCamera::step_ortho(camera, keys, dt);
+                } else {
+                    fly.step(camera, keys, dt);
+                }
+            });
+        }
+        if let Some(view_key) = view_key.filter(|_| !typing) {
+            self.view_key(view_key, size);
         }
         // Playback counts as camera movement (the path tracer waits behind the preview).
-        let active = moving || looking || self.playback.is_playing();
+        let active = moving || looking || panning || self.playback.is_playing();
         self.frame_rate.update(active, dt);
         if active {
             ctx.request_repaint();
         }
 
         // Render and show.
-        let max_dim = self.session.gpu.device.limits().max_texture_dimension_2d;
-        let size = self.canvas.preview_size(self.preview_scale, max_dim);
-        let (image_rect, smooth) =
-            crate::viewport::display(rect, ctx.pixels_per_point(), size, true);
         let shown_scene = self.shown_scene();
         let look = Look::of(&shown_scene);
         let transparent = shown_scene.sky.transparent;
@@ -275,9 +303,11 @@ impl AktisApp {
                 EngineChoice::ShaderPack => None,
             },
             paused: self.pt_paused,
+            preview_spp: Some(self.pt_preview_spp),
         };
         let mut shown_source = Source::Preview;
         let mut shown_progress = None;
+        let mut shown_full = true;
         let mut shown_warm_up = None;
         let key = FrameKey {
             scene: shown_scene,
@@ -310,9 +340,13 @@ impl AktisApp {
                 shown_source = shown.source;
                 shown_progress = shown.progress;
                 shown_warm_up = shown.warm_up;
+                shown_full = shown.full;
                 if self.engine == EngineChoice::PathTracer {
-                    self.pt_clock
-                        .update(shown.progress, std::time::Duration::from_secs_f32(raw_dt));
+                    self.pt_clock.update(
+                        shown.progress,
+                        shown.rendered_active,
+                        std::time::Duration::from_secs_f32(raw_dt),
+                    );
                 }
                 if let Some(id) = shown.texture {
                     let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
@@ -381,9 +415,27 @@ impl AktisApp {
                     (Source::Active, Some(p)) if p.target > 1 => fill(
                         tr().engine_samples_spp,
                         &[
-                            ("engine", &self.session.path_tracer.name()),
+                            (
+                                "engine",
+                                &if shown_full || self.pt_preview_spp >= p.target {
+                                    self.session.path_tracer.name().to_owned()
+                                } else {
+                                    format!(
+                                        "{} · {}",
+                                        self.session.path_tracer.name(),
+                                        tr().preview
+                                    )
+                                },
+                            ),
                             ("samples", &p.samples),
-                            ("target", &p.target),
+                            (
+                                "target",
+                                &if shown_full {
+                                    p.target
+                                } else {
+                                    p.target.min(self.pt_preview_spp)
+                                },
+                            ),
                             (
                                 "done",
                                 &(p.converged
@@ -407,7 +459,11 @@ impl AktisApp {
                     (Source::Active, _) => self.session.path_tracer.name().to_owned(),
                     (Source::Preview, _) => self.session.preview.name().to_owned(),
                 },
-                self.fly.speed
+                if ortho {
+                    FlyCamera::ortho_speed(&camera)
+                } else {
+                    self.fly.speed
+                }
             ),
             egui::Color32::WHITE,
         );
@@ -459,7 +515,44 @@ impl AktisApp {
             );
         }
         self.key_camera_ui(ui, rect);
+        self.view_tools_ui(ui, rect, size);
         self.inspected_ui(ui, rect);
+    }
+
+    /// The viewport's top-right corner, under the Viewport / Map switch: the Frame button
+    /// (as F) once a world is loaded, and for an orthographic camera a compass pointing
+    /// north on the image.
+    fn view_tools_ui(&mut self, ui: &mut egui::Ui, viewport: egui::Rect, size: (u32, u32)) {
+        let camera = self.shown_scene().camera;
+        // Under the Viewport / Map switch.
+        let corner = viewport.right_top() + egui::vec2(-8.0, 44.0);
+        let mut below = corner.y;
+        if self.session.world.is_some() {
+            let area = egui::Rect::from_min_max(
+                corner - egui::vec2(120.0, 0.0),
+                corner + egui::vec2(0.0, 28.0),
+            );
+            let mut clicked = false;
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(area)
+                    .layout(egui::Layout::right_to_left(egui::Align::TOP)),
+                |ui| {
+                    clicked = ui
+                        .small_button(tr().frame_view)
+                        .on_hover_text(tr().frame_the_loaded_area_f)
+                        .clicked();
+                },
+            );
+            if clicked {
+                self.view_key(ViewKey::Frame, size);
+            }
+            below += 32.0;
+        }
+        if camera.projection == Projection::Orthographic {
+            let centre = egui::pos2(corner.x - 36.0, below + 30.0);
+            paint_compass(&ui.painter_at(viewport), centre, &camera);
+        }
     }
     /// Click to focus (M11 task 2): while the Camera tab's Pick is on, a click on the image
     /// sets the focus distance from the block under it (keyed when its stopwatch is on);
@@ -956,4 +1049,46 @@ pub(in crate::app) fn overlay_text(
         theme::BG.gamma_multiply(0.75),
     );
     painter.galley(rect.min, galley, color);
+}
+
+/// A compass at `centre`: a needle pointing where north (−Z) lies on `camera`'s image, red
+/// end north. Looking straight north (north into the image) it shows only the letter.
+fn paint_compass(painter: &egui::Painter, centre: egui::Pos2, camera: &Camera) {
+    const RADIUS: f32 = 18.0;
+    painter.circle(
+        centre,
+        RADIUS,
+        theme::BG.gamma_multiply(0.75),
+        egui::Stroke::new(1.0, theme::LINE_STRONG),
+    );
+    let (_, right, up) = camera.basis();
+    // North on the image, y down.
+    let north = egui::vec2(glam::Vec3::NEG_Z.dot(right), -glam::Vec3::NEG_Z.dot(up));
+    let length = north.length();
+    if length > 0.05 {
+        let tip = north / length * (RADIUS - 5.0);
+        let side = egui::vec2(-tip.y, tip.x) * 0.25;
+        painter.add(egui::Shape::convex_polygon(
+            vec![centre + tip, centre + side, centre - side],
+            theme::ERROR,
+            egui::Stroke::NONE,
+        ));
+        painter.add(egui::Shape::convex_polygon(
+            vec![centre - tip, centre - side, centre + side],
+            theme::DIM,
+            egui::Stroke::NONE,
+        ));
+    }
+    let label = if length > 0.05 {
+        centre + north / length * (RADIUS + 9.0)
+    } else {
+        centre
+    };
+    painter.text(
+        label,
+        egui::Align2::CENTER_CENTER,
+        tr().compass_north,
+        egui::FontId::proportional(11.0),
+        theme::INK,
+    );
 }

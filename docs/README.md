@@ -23,6 +23,7 @@ change → doc table).
 | | [subsystems/app.md](subsystems/app.md) | Desktop UI |
 | | [subsystems/animation.md](subsystems/animation.md) | Timeline, keyframes, render queue, video (M7) |
 | | [subsystems/far-terrain.md](subsystems/far-terrain.md) | Big worlds: far terrain (LOD), memory budget, re-centring (M8) |
+| | [subsystems/updates.md](subsystems/updates.md) | App updates: signed manifest, sources and mirrors, install |
 | Decisions | [decisions/README.md](decisions/README.md) | Architecture Decision Records (ADRs) |
 | Development | [dev/getting-started.md](dev/getting-started.md) | Toolchain, build, run |
 | | [dev/workflow.md](dev/workflow.md) | Fork workflow, commits, reviews |

@@ -44,13 +44,14 @@ dependencies = [
 
 [[package]]
 name = "aktis-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aktis-assets",
  "aktis-pt",
  "aktis-render",
  "aktis-scene",
  "aktis-sp",
+ "aktis-update",
  "aktis-world",
  "anyhow",
  "base64 0.22.1",
@@ -82,7 +83,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-assets"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "directories",
@@ -97,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-pt"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aktis-assets",
  "aktis-render",
@@ -118,7 +119,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-render"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aktis-assets",
  "aktis-scene",
@@ -139,7 +140,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-scene"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "glam",
  "log",
@@ -151,7 +152,7 @@ dependencies = [
 
 [[package]]
 name = "aktis-sp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aktis-assets",
  "aktis-render",
@@ -171,8 +172,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "aktis-update"
+version = "0.2.1"
+dependencies = [
+ "base64 0.22.1",
+ "log",
+ "minisign-verify",
+ "ring",
+ "semver",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "thiserror 2.0.21",
+ "ureq",
+ "zip",
+]
+
+[[package]]
 name = "aktis-world"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aktis-assets",
  "fastanvil",
@@ -298,7 +316,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -724,7 +742,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1029,7 +1047,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1811,6 +1829,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "minisign-verify"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
+
+[[package]]
 name = "miniz_oxide"
 version = "0.8.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2458,7 +2482,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -2935,7 +2959,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4046,7 +4070,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

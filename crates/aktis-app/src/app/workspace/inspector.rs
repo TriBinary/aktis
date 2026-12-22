@@ -256,9 +256,16 @@ impl AktisApp {
                                 }
                             })
                             .response
-                            .on_hover_text(tr().fisheye_panoramas_and_vr_path_tracer)
+                            .on_hover_text(tr().fisheye_panoramas_and_vr_not_in_shader_packs)
                     });
                 });
+                if !cam.projection.is_raster() && self.engine == EngineChoice::ShaderPack {
+                    keys.spacer(ui, |ui| {
+                        theme::row(ui, "", |ui| {
+                            ui.weak(tr().shader_packs_show_this_as_perspective);
+                        });
+                    });
+                }
                 if let Some(ratio) = cam.projection.canvas_ratio() {
                     keys.spacer(ui, |ui| {
                         theme::row(ui, "", |ui| {

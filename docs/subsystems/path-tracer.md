@@ -6,7 +6,7 @@ Photoreal, progressive, GPU path tracing of Minecraft scenes, with PBR materials
 
 ## Status
 
-**Working** (M2 and M3 scope: LabPBR normal maps, specular materials and emission maps, tested
+**Working** (ADR 0056: viewport passes split into bands that span frames, no new work while the GPU is busy, and a sample limit for the preview samples; M2 and M3 scope: LabPBR normal maps, specular materials and emission maps, tested
 with a real pack; M4: denoising, block light, glowing blocks as lights, water and fog). Working: the acceleration structure (`accel::QuadGrid`) with a CPU
 reference traversal, laid out chunk by chunk in slot pools so a live reload swaps chunks in (M22 task 5, ADR 0051); the `PathTracer` engine with GPU upload, the WGSL traversal and the
 **path-traced view** (sun disk with soft shadow rays, Preetham sky, diffuse bounces,
@@ -99,7 +99,7 @@ pt.has_passes()               the accumulation has pass layers (settings.passes,
 | Grown textures (M22 task 2) | `set_textures(gpu, textures)`: replaces the texture array, the LabPBR maps, the animator, the per-layer emission and the water layers, rebuilds the light set and restarts accumulation; the quad grid stays, as old layer numbers keep their textures |
 | Limits | `upload_world` fails with `DeviceLimit` if a buffer exceeds `max_storage_buffer_binding_size`/`max_buffer_size`; with no world (or no quads) only the sky is drawn |
 | Bands | A pass is split into bands of rows of at most `MAX_PIXELS_PER_DISPATCH` (2¹⁹ ≈ 524 k) pixels, a multiple of the 8-row workgroup; each band is its own submission, selected by a dynamic offset into a small uniform buffer of `(first_row, end_row)` pairs written once per size. No single submission runs long enough to trip the Windows GPU watchdog (TDR, ~2 s) on slow GPUs or big images. 1280×720 = 2 bands, 3840×2160 = 16 |
-| Progress | `progress()` = passes / target; `reset()` restarts (the next pass overwrites the sums, features included). Target: `settings.target_spp` (default 256) for the path view and the AOV views (`PtView::is_progressive`), 1 for the other debug views |
+| Progress | `progress()` = whole passes / target; `reset()` restarts (the next pass overwrites the sums, features included). `set_sample_limit(Some(n))` (`RenderEngine`, ADR 0056) stops tracing at `n` for now (the viewport's preview samples); `progress()` still reports the target, and the scheduler compares against the limit. Target: `settings.target_spp` (default 256) for the path view and the AOV views (`PtView::is_progressive`), 1 for the other debug views |
 | Settings | `PathTracerSettings { view: Path \| Albedo \| NormalMap \| SpecularMap \| AlbedoAov \| NormalAov, target_spp, max_bounces (5), pbr (true), light_mode (One), light_cell (8), sun_mode (Fast), transmissivity_cap (1) }`; the M14 fields: see "Glowing blocks as lights" and "Refractive glass" (`light_cell` 0 = no grid, tests only); `pbr` = use the LabPBR maps in the path view when the world has them (`has_pbr_maps()`): frame flag `config.w` = maps bound and `pbr`, while `config.z` (maps bound) keeps the map views working with PBR off; off runs the no-maps integrator, so the image equals the world without maps; changing view, bounces or `pbr` needs a reset (the app invalidates the viewport); a higher `target_spp` just continues. The app's controls: `docs/subsystems/app.md` |
 | Alpha | `accept`: opaque quads always; cutout where alpha ≥ 0.5; translucent where alpha > 0 (sampled at the hit's mip level) |
 | Mip level | Path view and AOV views: level 0 (full-resolution texels; jittered samples anti-alias). Debug views: estimate of the preview's level: pixel footprint `t · (2·tan(fov/2)/height) / abs(cos θ)` × UV per block × layer size, `log2` |
@@ -582,10 +582,11 @@ job runner drives it (`app.md` → "Render queue").
 
 | Piece | Detail |
 |---|---|
-| Budget | `set_frame_budget(Some(d))`: `render` traces `passes_per_frame()` passes per call, each with its own frame uniform (sample index `samples + p`), so the image is bit-identical to one pass per call. The app sets 12 ms (`VIEWPORT_PASS_BUDGET`) for the viewport; render jobs set `None` (one pass per call, as before). No setting |
+| Budget | `set_frame_budget(Some(d))`: passes are split into bands of at most `BUDGET_PIXELS_PER_BAND` (65 536) pixels instead of `MAX_PIXELS_PER_DISPATCH`, and `render` traces `bands_per_frame()` bands per call. The next call goes on from the band where the last one stopped (`next_band`), so a slow pass spans several frames (ADR 0056). Each pass has its own frame uniform (sample index `samples + p`), so the image is bit-identical to one pass per call. A call's bands of one pass go in one submission. `Progress::samples` counts whole passes. The app sets 12 ms (`VIEWPORT_PASS_BUDGET`) for the viewport; render jobs set `None` (one whole pass per call, one submission per band, as before). Setting or clearing the budget part-way through a pass restarts the image (the bands change). No setting |
+| Busy | Under a budget, `render` traces nothing while the last call's work is still on the GPU: a flag set after the submissions is cleared by `on_submitted_work_done` (checked with a non-blocking poll). So the queue holds about one budget of path tracing, and Pause or a camera move takes effect on the next frame (ADR 0056) |
 | Measuring | `PassTimer` times one batch at a time: wall time from its first submission to the queue's work-done callback (which also counts work queued before it). With `TIMESTAMP_QUERY` (requested by the app when the adapter has it) timestamps on the first band's start and the last band's end are used instead when plausible (end after start, at most the wall time); after `MAX_BAD_READINGS` (3) bad readings in a row they're dropped. Metal on Apple Silicon gave `[0, 0]` and ends before starts (2026-12-04), so it uses wall time. `pass_time()`, `has_gpu_timer()` |
-| Next count | `next_pass_count(budget, batch, passes, current)`: as many passes as fit at the measured time per pass, at least 1, at most twice the current count (ramps up smoothly; drops at once) and `MAX_PASSES_PER_FRAME` (64) |
-| Result | The generated test scene at 64 × 36: 48 passes in 6 calls (32 per call, ~133 µs per pass; M5 Max) |
+| Next count | `next_pass_count(budget, batch, units, current, max)` in bands: as many as fit at the measured time per band, at least 1, at most twice the current count (ramps up smoothly; drops at once) and `MAX_PASSES_PER_FRAME` (64) passes' worth of bands. `pass_time()` = time per band × bands per pass |
+| Result | The generated test scene at 64 × 36: 48 passes in 6 calls (32 per call, ~133 µs per pass; M5 Max). 256 × 600 (3 bands) under a 1 ns budget: one band per call, bit-identical to whole passes, stopping at a sample limit of 2 and going on to the target once lifted (`pt_gpu.rs`) |
 
 
 Real world (`tests/pt_real.rs`, 2026-11-28): the 26.3 test save, radius 8 around spawn,
@@ -706,9 +707,12 @@ To look at the result: add `AKTIS_TEST_PNG_DIR=<folder>` to the benchmark comman
 - Light groups split by source only: fog in-scattering belongs to the light that scattered,
   and there is no indirect-only or direct-only pass. Pass layers in the EXR stay noisy when
   the beauty is denoised. (Decided M15.)
-- The frame budget is fixed at 12 ms of GPU passes per displayed frame, which can make the
-  UI less smooth on a slow GPU; wall-time measuring overestimates when other work is queued,
-  which only lowers the count. (Decided M15.)
+- The frame budget is fixed at 12 ms of GPU passes per displayed frame. Since ADR 0056 a
+  frame never waits on more than one band beyond it, and nothing is queued while the GPU is
+  busy; the GPU then idles a little between frames, so the viewport's full render is
+  somewhat slower than an unbounded queue (not measured yet). Wall-time measuring
+  overestimates when other work is queued, which only lowers the count. (Decided M15,
+  amended by ADR 0056.)
 - Memory: quads are stored per instance (~56 B each plus lists), on top of the preview's
   meshes. Instancing by block state or dropping the preview's copy may be needed for big
   worlds. (Default: accept for M2; revisit in M8.)
