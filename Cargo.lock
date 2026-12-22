@@ -54,7 +54,7 @@ dependencies = [
  "aktis-update",
  "aktis-world",
  "anyhow",
- "base64 0.22.1",
+ "base64",
  "directories",
  "eframe",
  "egui",
@@ -85,7 +85,7 @@ dependencies = [
 name = "aktis-assets"
 version = "0.2.1"
 dependencies = [
- "base64 0.22.1",
+ "base64",
  "directories",
  "glam",
  "image 0.25.10",
@@ -124,7 +124,7 @@ dependencies = [
  "aktis-assets",
  "aktis-scene",
  "aktis-world",
- "base64 0.22.1",
+ "base64",
  "bytemuck",
  "exr",
  "glam",
@@ -175,7 +175,7 @@ dependencies = [
 name = "aktis-update"
 version = "0.2.1"
 dependencies = [
- "base64 0.22.1",
+ "base64",
  "log",
  "minisign-verify",
  "ring",
@@ -375,12 +375,6 @@ dependencies = [
  "dunce",
  "pkg-config",
 ]
-
-[[package]]
-name = "base64"
-version = "0.22.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
 name = "base64"
@@ -3567,7 +3561,7 @@ version = "3.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d14ef2a0a9a4a8ae4425f87bf7e33a29dcbb7ccfa382d5becaae62dca7e588a4"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "flate2",
  "log",
  "percent-encoding",
@@ -3584,7 +3578,7 @@ version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cab9375d563e483ef4fa1268fbd7c0fefc0e39598920872e1e7eff4f05210b57"
 dependencies = [
- "base64 0.23.1",
+ "base64",
  "http",
  "httparse",
  "log",
