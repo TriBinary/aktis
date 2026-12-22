@@ -13,6 +13,13 @@ updates:
         patterns: ["wgpu", "naga", "egui", "eframe"]
       minor-and-patch:
         update-types: ["minor", "patch"]
+    # A new wgpu major comes out before the eframe that uses it. Bump these two by hand,
+    # together with eframe (docs/dev/ci-and-release.md, "Dependabot").
+    ignore:
+      - dependency-name: "wgpu"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "naga"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
