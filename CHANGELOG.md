@@ -6,17 +6,6 @@ uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-### Changed
-
-- Updated dependencies: egui and eframe 0.38, `egui_dock` 0.23, zstd 0.14, base64 0.23.
-  `wgpu` and `naga` stay on 30, the version eframe 0.38 uses.
-
-### Fixed
-
-- The build, broken when `wgpu` and `naga` moved to 31 ahead of eframe. Dependabot no longer
-  proposes major updates of these two.
-- Two shader-pack GPU tests that sometimes failed because they shared a temp folder.
-
 ## [0.2.1] - 2026-12-17
 
 App updates (M23 task 8) and viewport work: Aktis can update itself from signed releases,
@@ -51,6 +40,8 @@ Windows is built and tested in CI but not yet smoke-tested by hand (M23). Projec
 - Orthographic camera controls work like a map: W/A/S/D slide over the ground, scroll
   zooms towards the cursor, right-drag orbits round the middle of the view and
   middle-drag pans, so the view no longer drifts off the world.
+- Updated dependencies: egui and eframe 0.38, `egui_dock` 0.23, zstd 0.14, base64 0.23.
+  `wgpu` and `naga` stay on 30, the version eframe 0.38 uses.
 
 ### Fixed
 
@@ -58,6 +49,9 @@ Windows is built and tested in CI but not yet smoke-tested by hand (M23). Projec
   (drawn from six cube faces) instead of as plain perspective, so choosing one changes the
   viewport at once. Shader packs still show them as perspective, and the Camera tab says
   so.
+- The build, broken when `wgpu` and `naga` moved to 31 ahead of eframe. Dependabot no longer
+  proposes major updates of these two.
+- Two shader-pack GPU tests that sometimes failed because they shared a temp folder.
 
 ## [0.2.0] - 2026-12-10
 
